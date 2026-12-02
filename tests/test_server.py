@@ -352,9 +352,10 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(len(updates), 3)
         self.assertTrue(
             all(
-                len(password_hash.split("$")) == 2
-                and len(password_hash.split("$")[0]) == 32
-                and len(password_hash.split("$")[1]) == 64
+                len(password_hash.split("$")) == 3
+                and password_hash.split("$")[0] == str(server.PASSWORD_ITERATIONS)
+                and len(password_hash.split("$")[1]) == 32
+                and len(password_hash.split("$")[2]) == 64
                 for password_hash, _username, _email in updates
             )
         )
@@ -404,7 +405,7 @@ class ServerTests(unittest.TestCase):
 
         updates = [params for query, params in connection.calls if query.startswith("UPDATE wallets")]
         self.assertEqual(len(updates), 1)
-        self.assertEqual(updates[0][0], 980.0)
+        self.assertAlmostEqual(updates[0][0], 979.98)  # 1000 - 20 - 0,1 % de frais
         self.assertEqual(json.loads(updates[0][1]), {"eth": 3.0})
         transaction = next(
             params for query, params in connection.calls
@@ -428,7 +429,7 @@ class ServerTests(unittest.TestCase):
             )
 
         updates = [params for query, params in connection.calls if query.startswith("UPDATE wallets")]
-        self.assertEqual(updates[0][0], 1005.0)
+        self.assertAlmostEqual(updates[0][0], 1004.995)  # 1000 + 5 - 0,1 % de frais
         self.assertEqual(json.loads(updates[0][1]), {"eth": 0.5})
         self.assertLess(connection.current_price, 10.0)
 
@@ -572,6 +573,78 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.json["market"]["assets"]), len(server.ASSET_PRICES))
         self.assertNotIn("user_id", response.json["market"]["assets"][0])
+
+    def test_legacy_password_hashes_still_verify_and_are_flagged_for_rehash(self):
+        import hashlib
+
+        salt = bytes(range(16))
+        digest = hashlib.pbkdf2_hmac("sha256", b"old-password-1234", salt, 260_000)
+        legacy = f"{salt.hex()}${digest.hex()}"
+        self.assertTrue(server.verify_password("old-password-1234", legacy))
+        self.assertTrue(server.password_needs_rehash(legacy))
+        self.assertFalse(server.password_needs_rehash(server.hash_password("x" * 20)))
+
+    def test_new_password_policy_rejects_predictable_passwords(self):
+        with self.assertRaises(ValueError):
+            server.validate_new_password("aaaaaaaaaaaaaaaa")
+        with self.assertRaises(ValueError):
+            server.validate_new_password("motdepasse123")
+        with self.assertRaises(ValueError):
+            server.validate_new_password("carol-is-great-1", "carol")
+        server.validate_new_password("une phrase de passe originale", "carol")
+
+    def test_trade_round_trip_cannot_create_money(self):
+        # Frais aller-retour (0,2 %) > impact de prix maximal (0,1 %).
+        self.assertGreater(2 * server.TRADE_FEE_RATE, server.MAX_PRICE_IMPACT)
+
+    def test_trade_rejects_dust_amounts(self):
+        with self.assertRaises(ValueError):
+            server.validate_trade({"pair": "ETH/USDT", "side": "BUY", "amount": 1e-12})
+
+    def test_trade_note_control_characters_are_removed(self):
+        *_, note = server.validate_trade(
+            {"pair": "ETH/USDT", "side": "BUY", "amount": 1, "note": "a\nb\x00c"}
+        )
+        self.assertEqual(note, "a b c")
+
+    def test_rate_limit_is_scoped_to_identity_and_ip(self):
+        with server.app.test_request_context("/", environ_base={"REMOTE_ADDR": "10.0.0.1"}):
+            # Beaucoup d'échecs globaux sur le pseudo, mais pas depuis cette IP.
+            connection = FakeRateLimitConnection(identity_failures=0, ip_failures=0)
+            self.assertFalse(server.auth_rate_limit(connection, "login", "admin", 10, 30, 15))
+
+    def test_mutation_rate_limit_blocks_bursts(self):
+        server._mutation_hits.clear()
+        results = [server.mutation_rate_limited(9999) for _ in range(server.MUTATION_LIMIT + 1)]
+        self.assertFalse(any(results[:-1]))
+        self.assertTrue(results[-1])
+        server._mutation_hits.clear()
+
+    def test_audit_api_rejects_spoofed_server_events(self):
+        admin = {"id": 1, "username": "root", "role": "SUPERADMIN"}
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = admin["id"]
+            browser_session["csrf_token"] = "test-csrf-token"
+        with (
+            patch.object(server, "get_user", return_value=admin),
+            patch.object(server, "log_siem_event"),
+            patch.object(server, "record_audit"),
+        ):
+            response = self.client.post(
+                "/api/audit",
+                json={"event": "login success!", "details": "x"},
+                headers={"X-CSRF-Token": "test-csrf-token"},
+            )
+        self.assertEqual(response.status_code, 400)
+
+    def test_csp_is_strict_and_hsts_is_sent_when_cookies_are_secure(self):
+        response = self.client.get("/")
+        csp = response.headers["Content-Security-Policy"]
+        self.assertNotIn("'unsafe-inline'", csp)
+        self.assertIn("chart.umd.min.js", csp)
+        self.assertEqual(response.headers["Cross-Origin-Opener-Policy"], "same-origin")
+        if server.app.config["SESSION_COOKIE_SECURE"]:
+            self.assertIn("Strict-Transport-Security", response.headers)
 
 
 if __name__ == "__main__":

@@ -12,7 +12,9 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import wraps
 from getpass import getpass
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from threading import Lock
 
 import psycopg
 from dotenv import load_dotenv
@@ -26,6 +28,7 @@ from flask import (
     session,
 )
 from psycopg.rows import dict_row
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 
 ROOT = Path(__file__).resolve().parent
@@ -56,7 +59,26 @@ FIAT_BALANCE_COLUMNS = {
     "USD": "balance_usd",
 }
 CURRENCY_CENT = Decimal("0.01")
-PASSWORD_ITERATIONS = 260_000
+PASSWORD_ITERATIONS = 600_000
+LEGACY_PASSWORD_ITERATIONS = 260_000
+MIN_TRADE_AMOUNT = 1e-8
+TRADE_FEE_RATE = 0.001
+MAX_PRICE_IMPACT = 0.001
+MAX_DEMO_BALANCE_USDT = 1_000_000
+MUTATION_LIMIT = 60
+MUTATION_WINDOW_SECONDS = 60
+COMMON_PASSWORDS = frozenset(
+    {
+        "password1234",
+        "motdepasse123",
+        "123456789012",
+        "azertyuiop12",
+        "qwertyuiop12",
+        "changeme1234",
+        "administrator",
+        "letmein123456",
+    }
+)
 SESSION_TTL = 60 * 60
 MARKET_TICK_INTERVAL_SECONDS = 5
 MARKET_HISTORY_WINDOW = 60
@@ -88,7 +110,9 @@ def configure_siem_logger():
         and Path(handler.baseFilename) == SIEM_LOG_FILE.resolve()
         for handler in logger.handlers
     ):
-        handler = logging.FileHandler(SIEM_LOG_FILE, encoding="utf-8")
+        handler = RotatingFileHandler(
+            SIEM_LOG_FILE, maxBytes=10_000_000, backupCount=10, encoding="utf-8"
+        )
         handler.setFormatter(JsonLineFormatter())
         logger.addHandler(handler)
     return logger
@@ -114,25 +138,63 @@ def hash_password(password):
     digest = hashlib.pbkdf2_hmac(
         "sha256", password.encode("utf-8"), salt, PASSWORD_ITERATIONS
     )
-    return f"{salt.hex()}${digest.hex()}"
+    return f"{PASSWORD_ITERATIONS}${salt.hex()}${digest.hex()}"
+
+
+def parse_password_hash(stored_hash):
+    parts = stored_hash.split("$")
+    if len(parts) == 2:  # ancien format sans compteur d'itérations
+        iterations, salt_hex, digest_hex = LEGACY_PASSWORD_ITERATIONS, *parts
+    elif len(parts) == 3:
+        iterations, salt_hex, digest_hex = int(parts[0]), parts[1], parts[2]
+    else:
+        raise ValueError("format de hash inconnu")
+    if not 1 <= iterations <= 10_000_000:
+        raise ValueError("nombre d'itérations invalide")
+    return iterations, bytes.fromhex(salt_hex), bytes.fromhex(digest_hex)
 
 
 def verify_password(password, stored_hash):
     try:
-        salt_hex, digest_hex = stored_hash.split("$", 1)
-        salt = bytes.fromhex(salt_hex)
-        expected = bytes.fromhex(digest_hex)
+        iterations, salt, expected = parse_password_hash(stored_hash)
     except (AttributeError, ValueError):
         return False
-    actual = hashlib.pbkdf2_hmac(
-        "sha256", password.encode("utf-8"), salt, PASSWORD_ITERATIONS
-    )
+    actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
     return hmac.compare_digest(actual, expected)
+
+
+def password_needs_rehash(stored_hash):
+    try:
+        return parse_password_hash(stored_hash)[0] < PASSWORD_ITERATIONS
+    except (AttributeError, ValueError):
+        return False
+
+
+def validate_new_password(password, username="", minimum=12):
+    if not isinstance(password, str) or not minimum <= len(password) <= 256:
+        raise ValueError(f"Le mot de passe doit contenir entre {minimum} et 256 caractères.")
+    lowered = password.lower()
+    if (
+        lowered in COMMON_PASSWORDS
+        or len(set(password)) < 4
+        or (len(username) >= 3 and username.lower() in lowered)
+    ):
+        raise ValueError("Mot de passe trop prévisible : choisis une phrase de passe plus originale.")
 
 
 DUMMY_PASSWORD_HASH = hash_password("invalid-demo-login")
 
 app = Flask(__name__, template_folder=str(ROOT), static_folder=None)
+TRUSTED_PROXY_COUNT = int(os.environ.get("TRUSTED_PROXY_COUNT", "0") or 0)
+if TRUSTED_PROXY_COUNT > 0:
+    # Derrière un reverse proxy de confiance (nginx, etc.) : récupère la vraie IP
+    # cliente et le schéma HTTPS depuis X-Forwarded-*. Ne jamais activer sans proxy.
+    app.wsgi_app = ProxyFix(
+        app.wsgi_app,
+        x_for=TRUSTED_PROXY_COUNT,
+        x_proto=TRUSTED_PROXY_COUNT,
+        x_host=TRUSTED_PROXY_COUNT,
+    )
 app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 app.permanent_session_lifetime = timedelta(seconds=SESSION_TTL)
 cookie_secure = (
@@ -456,32 +518,48 @@ def username_key(value):
     return hashlib.sha256(value.strip().lower().encode("utf-8")).hexdigest()
 
 
-def auth_rate_limit(connection, action, identity, max_identity, max_ip, window_minutes):
+def auth_rate_limit(
+    connection, action, identity, max_identity, max_ip, window_minutes, max_identity_global=None
+):
+    """Limite par couple (identifiant, IP) pour qu'un tiers ne puisse pas verrouiller
+    le compte d'une victime, par IP, et par identifiant toutes IP confondues avec un
+    seuil bien plus haut (force brute distribuée)."""
+    source_ip = request.remote_addr or "unknown"
     result = connection.execute(
         """
         SELECT
             COUNT(*) FILTER (
-                WHERE identity_key = %s AND (%s = 'register' OR succeeded = FALSE)
+                WHERE identity_key = %s AND source_ip = %s
+                  AND (%s = 'register' OR succeeded = FALSE)
             ) AS identity_failures,
             COUNT(*) FILTER (
                 WHERE source_ip = %s AND (%s = 'register' OR succeeded = FALSE)
-            ) AS ip_failures
+            ) AS ip_failures,
+            COUNT(*) FILTER (
+                WHERE identity_key = %s AND (%s = 'register' OR succeeded = FALSE)
+            ) AS identity_global_failures
         FROM auth_attempts
         WHERE action = %s
           AND attempted_at > NOW() - (%s * INTERVAL '1 minute')
         """,
         (
             username_key(identity),
+            source_ip,
             action,
-            request.remote_addr or "unknown",
+            source_ip,
+            action,
+            username_key(identity),
             action,
             action,
             window_minutes,
         ),
     ).fetchone()
+    if max_identity_global is None:
+        max_identity_global = max_identity * 10
     return (
         result["identity_failures"] >= max_identity
         or result["ip_failures"] >= max_ip
+        or result.get("identity_global_failures", 0) >= max_identity_global
     )
 
 
@@ -552,6 +630,25 @@ def record_audit(event, details):
         app.logger.exception("Échec d’écriture d’un événement dans audit_logs")
 
 
+_mutation_hits = {}
+_mutation_lock = Lock()
+
+
+def mutation_rate_limited(user_id):
+    """Limite en mémoire (par processus) des requêtes authentifiées modifiant l'état."""
+    now = datetime.now(timezone.utc).timestamp()
+    with _mutation_lock:
+        hits = [t for t in _mutation_hits.get(user_id, []) if now - t < MUTATION_WINDOW_SECONDS]
+        limited = len(hits) >= MUTATION_LIMIT
+        if not limited:
+            hits.append(now)
+        _mutation_hits[user_id] = hits
+        if len(_mutation_hits) > 10_000:
+            for key in [k for k, v in _mutation_hits.items() if not v or now - v[-1] > MUTATION_WINDOW_SECONDS]:
+                _mutation_hits.pop(key, None)
+    return limited
+
+
 def api_mutation(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
@@ -561,6 +658,9 @@ def api_mutation(view):
         csrf_error = require_csrf()
         if csrf_error:
             return csrf_error
+        if mutation_rate_limited(user["id"]):
+            log_siem_event("RATE_LIMITED", f"Trop de requêtes sur {request.path}", user["id"])
+            return jsonify(error="Trop de requêtes. Réessaie dans une minute."), 429
         return view(user, *args, **kwargs)
 
     return wrapped
@@ -732,6 +832,14 @@ def read_market(connection):
 
 
 def advance_market(connection):
+    # Lecture sans verrou d'abord : la plupart des polls n'ont rien à écrire.
+    peek = connection.execute("SELECT last_tick_at FROM market_state WHERE id = 1").fetchone()
+    if (
+        peek is not None
+        and (datetime.now(timezone.utc) - peek["last_tick_at"]).total_seconds()
+        < MARKET_TICK_INTERVAL_SECONDS
+    ):
+        return False
     market_state = connection.execute(
         "SELECT last_tick_at, last_pruned_at FROM market_state WHERE id = 1 FOR UPDATE"
     ).fetchone()
@@ -793,14 +901,14 @@ def validate_trade(order):
     asset = pair[:-5] if pair.endswith("/USDT") else ""
     side = order.get("side")
     amount = order.get("amount")
-    note = str(order.get("note", ""))[:500]
+    note = re.sub(r"[\x00-\x1f\x7f]", " ", str(order.get("note", "")))[:500]
     if asset.lower() not in ASSETS or side not in ("BUY", "SELL"):
         raise ValueError("Paire ou sens d'ordre invalide.")
     if (
         isinstance(amount, bool)
         or not isinstance(amount, (int, float))
         or not math.isfinite(amount)
-        or amount <= 0
+        or amount < MIN_TRADE_AMOUNT
         or amount > 1_000_000_000
     ):
         raise ValueError("Montant invalide.")
@@ -817,9 +925,10 @@ def execute_demo_trade(connection, user, order):
     if market_row is None:
         raise ValueError("Cours de l'actif introuvable.")
     price = market_row["current_price"]
-    total = amount * price
+    total = round(amount * price, 8)
     if not math.isfinite(total):
         raise ValueError("Montant total invalide.")
+    fee = round(total * TRADE_FEE_RATE, 8)
 
     wallet = connection.execute(
         "SELECT * FROM wallets WHERE user_id = %s FOR UPDATE", (user["id"],)
@@ -831,15 +940,15 @@ def execute_demo_trade(connection, user, order):
     asset_balance = assets.get(asset, 0)
     balance_usdt = wallet["balance_usdt"]
     if side == "BUY":
-        if balance_usdt < total:
+        if balance_usdt < total + fee:
             raise ValueError("Solde USDT insuffisant.")
-        balance_usdt -= total
+        balance_usdt = round(balance_usdt - total - fee, 8)
         assets[asset] = asset_balance + amount
     else:
         if asset_balance < amount:
             raise ValueError(f"Solde {asset.upper()} insuffisant.")
         assets[asset] = asset_balance - amount
-        balance_usdt += total
+        balance_usdt = round(balance_usdt + total - fee, 8)
 
     connection.execute(
         "UPDATE wallets SET balance_usdt = %s, assets_json = %s WHERE user_id = %s",
@@ -852,7 +961,9 @@ def execute_demo_trade(connection, user, order):
         """,
         (user["id"], pair, side, amount, price, total, note),
     )
-    impact = min(0.02, total / 20_000_000)
+    # Impact plafonné sous les frais aller-retour (2 x 0,1 %) : l'achat/revente en
+    # boucle ne peut plus fabriquer de solde.
+    impact = min(MAX_PRICE_IMPACT, total / 20_000_000)
     direction = 1 if side == "BUY" else -1
     updated_price = max(0.000001, price * (1 + direction * impact))
     connection.execute(
@@ -863,7 +974,7 @@ def execute_demo_trade(connection, user, order):
         "INSERT INTO market_price_history (symbol, price) VALUES (%s, %s)",
         (asset.upper(), updated_price),
     )
-    details = f"{side} {amount} {pair} à {price} USDT"
+    details = f"{side} {amount} {pair} à {price} USDT (frais {fee} USDT)"
     connection.execute(
         "INSERT INTO audit_logs (event, details) VALUES (%s, %s)",
         ("TRADE_EXECUTED", details),
@@ -875,11 +986,14 @@ def execute_demo_deposit(connection, user, amount):
     if isinstance(amount, bool) or amount not in (500, 1000, 5000, 10000):
         raise ValueError("Montant de dépôt de démonstration invalide.")
     cursor = connection.execute(
-        "UPDATE wallets SET balance_usdt = balance_usdt + %s WHERE user_id = %s",
-        (amount, user["id"]),
+        """
+        UPDATE wallets SET balance_usdt = balance_usdt + %s
+        WHERE user_id = %s AND balance_usdt + %s <= %s
+        """,
+        (amount, user["id"], amount, MAX_DEMO_BALANCE_USDT),
     )
     if cursor.rowcount != 1:
-        raise ValueError("Portefeuille introuvable.")
+        raise ValueError("Portefeuille introuvable ou plafond de démonstration atteint.")
     details = f"Dépôt fictif de {amount} USDT"
     connection.execute(
         "INSERT INTO audit_logs (event, details) VALUES (%s, %s)",
@@ -1040,6 +1154,11 @@ def api_login():
                 record_audit("LOGIN_FAILED", f"Échec de connexion pour {username!r}")
                 return jsonify(error="Identifiant ou mot de passe incorrect."), 401
             record_auth_attempt(connection, "login", username, True)
+            if password_needs_rehash(stored_hash):
+                connection.execute(
+                    "UPDATE users SET password_hash = %s WHERE id = %s",
+                    (hash_password(password), row["id"]),
+                )
             user = {
                 key: row[key]
                 for key in ("id", "username", "email", "role", "created_at", "auth_version")
@@ -1069,8 +1188,7 @@ def api_register():
             raise ValueError("Le pseudo doit contenir 3 à 32 lettres, chiffres ou tirets bas.")
         if len(email) > 254 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
             raise ValueError("Adresse e-mail invalide.")
-        if not isinstance(password, str) or not 12 <= len(password) <= 256:
-            raise ValueError("Le mot de passe doit contenir entre 12 et 256 caractères.")
+        validate_new_password(password, username)
 
         with connect() as connection:
             if auth_rate_limit(connection, "register", username, 5, 20, 60):
@@ -1119,7 +1237,17 @@ def api_register():
 
 @app.post("/api/logout")
 @api_mutation
-def api_logout(_user):
+def api_logout(user):
+    # Incrémente auth_version : un cookie de session volé ne survit pas à la déconnexion.
+    try:
+        with connect() as connection:
+            connection.execute(
+                "UPDATE users SET auth_version = auth_version + 1 WHERE id = %s",
+                (user["id"],),
+            )
+    except psycopg.Error:
+        app.logger.exception("Échec de révocation des sessions à la déconnexion")
+    log_siem_event("LOGOUT", "Déconnexion et révocation des sessions.", user["id"])
     session.clear()
     response = jsonify(ok=True)
     response.delete_cookie(
@@ -1144,10 +1272,13 @@ def api_audit(user):
         return jsonify(error="Accès réservé à l’administration."), 403
     try:
         event_data = read_json()
-        event = str(event_data.get("event", ""))[:100]
-        details = str(event_data.get("details", ""))[:2000]
-        if not event:
-            raise ValueError("Nom d'événement manquant.")
+        raw_event = str(event_data.get("event", ""))
+        if not re.fullmatch(r"[A-Z0-9_]{1,60}", raw_event):
+            raise ValueError("Nom d'événement invalide.")
+        # Préfixe imposé : l'interface ne peut pas imiter les événements du serveur
+        # (LOGIN_SUCCESS, DB_RESET, ...).
+        event = f"UI_{raw_event}"
+        details = re.sub(r"[\x00-\x1f\x7f]", " ", str(event_data.get("details", "")))[:500]
         with connect() as connection:
             row = connection.execute(
                 """
@@ -1236,8 +1367,13 @@ def api_reset(user):
         return jsonify(error="Accès réservé à l’administration."), 403
     try:
         with connect() as connection:
+            # audit_logs n'est volontairement jamais effacé : la trace doit survivre.
             connection.execute(
-                "TRUNCATE transactions, audit_logs, wallets RESTART IDENTITY CASCADE"
+                "TRUNCATE transactions, wallets RESTART IDENTITY CASCADE"
+            )
+            connection.execute(
+                "INSERT INTO audit_logs (event, details) VALUES (%s, %s)",
+                ("DB_RESET", f"Réinitialisation des portefeuilles et transactions par l'utilisateur {user['id']}."),
             )
             account_rows = connection.execute("SELECT id FROM users").fetchall()
             for account in account_rows:
@@ -1252,9 +1388,8 @@ def api_reset(user):
                         f"SIM-DEMO-{secrets.token_hex(12)}",
                     ),
                 )
-            seed_database(connection)
             state = state_with_csrf(connection, user)
-        log_siem_event("DB_RESET", "Réinitialisation complète de la base.", user["id"])
+        log_siem_event("DB_RESET", "Réinitialisation des portefeuilles et transactions.", user["id"])
         return jsonify(state)
     except psycopg.Error:
         app.logger.exception("Erreur PostgreSQL pendant la réinitialisation")
@@ -1310,18 +1445,21 @@ def add_security_headers(response):
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
     response.headers.setdefault(
         "Content-Security-Policy",
         "default-src 'self'; base-uri 'self'; object-src 'none'; "
         "frame-ancestors 'none'; form-action 'self'; "
-        "script-src 'self' https://cdn.jsdelivr.net; "
-        "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; "
+        "script-src 'self' https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js; "
+        "style-src 'self' https://cdnjs.cloudflare.com; "
         "font-src 'self' https://cdnjs.cloudflare.com data:; "
         "img-src 'self' data:; connect-src 'self'",
     )
     if request.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
-    if app.config["SESSION_COOKIE_SECURE"] and request.is_secure:
+    if app.config["SESSION_COOKIE_SECURE"]:
+        # Ignoré par les navigateurs en HTTP clair, donc sans risque même derrière un proxy.
         response.headers.setdefault(
             "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
         )
@@ -1345,6 +1483,12 @@ def validate_configuration():
         )
 
 
+def bootstrap():
+    """Validation de la configuration et schéma BDD ; appelé par wsgi.py (gunicorn, etc.)."""
+    validate_configuration()
+    initialize_database()
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 2 or (len(sys.argv) == 2 and sys.argv[1] != "create-admin"):
         raise SystemExit("Usage: python server.py [create-admin]")
@@ -1352,8 +1496,7 @@ if __name__ == "__main__":
         initialize_database()
         create_admin_interactive()
         raise SystemExit(0)
-    validate_configuration()
-    initialize_database()
+    bootstrap()
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", "8000"))
     print(f"ApexCrypto Lab disponible sur http://{host}:{port}")

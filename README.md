@@ -59,11 +59,23 @@ Les événements sont enregistrés en JSONL dans `logs/siem.jsonl` et dans la ta
 
 ## Déploiement de laboratoire
 
-Le projet doit être déployé sur la VM privée désignée par le chef de projet, pas sur un hébergement partagé ni sur un poste personnel. La VM, PostgreSQL, le pare-feu, le nom de domaine privé et l'agent SIEM sont à préparer avec les groupes concernés. En dehors du mode local, `APP_ENV` vaut `production` et les cookies `Secure` sont activés par défaut, y compris si l'application est importée par WSGI. Pour écouter sur l'interface réseau de la VM, définir `HOST=0.0.0.0`, configurer HTTPS, limiter l'accès au réseau autorisé et conserver une valeur secrète stable d'au moins 32 caractères pour `FLASK_SECRET_KEY`. Le serveur intégré de Flask est destiné au développement ; choisir avec l'équipe une configuration WSGI adaptée à la VM avant l'exposition du site.
+Le projet doit être déployé sur la VM privée désignée par le chef de projet, pas sur un hébergement partagé ni sur un poste personnel. La VM, PostgreSQL, le pare-feu, le nom de domaine privé et l'agent SIEM sont à préparer avec les groupes concernés. En dehors du mode local, `APP_ENV` vaut `production` et les cookies `Secure` sont activés par défaut, y compris si l'application est importée par WSGI. Pour écouter sur l'interface réseau de la VM, définir `HOST=0.0.0.0`, configurer HTTPS, limiter l'accès au réseau autorisé et conserver une valeur secrète stable d'au moins 32 caractères pour `FLASK_SECRET_KEY`. Le serveur intégré de Flask est destiné au développement. Sur la VM, lance l'application avec gunicorn via `wsgi.py` (qui valide la configuration et crée le schéma au démarrage) :
+
+```bash
+gunicorn -w 2 -b 127.0.0.1:8000 wsgi:app
+```
+
+Place-la derrière un reverse proxy HTTPS (nginx, Caddy) qui envoie `X-Forwarded-For` et `X-Forwarded-Proto`, et définis `TRUSTED_PROXY_COUNT=1`. Sans cela, tous les clients partagent l'IP du proxy et les quotas de connexion deviennent globaux. Ne définis jamais `TRUSTED_PROXY_COUNT` si l'application est directement exposée : les en-têtes `X-Forwarded-*` seraient falsifiables.
 
 ## Périmètre sécurité
 
-- Les mots de passe sont stockés sous forme de dérivés PBKDF2 salés.
+- Les mots de passe sont stockés sous forme de dérivés PBKDF2-SHA256 salés (600 000 itérations, compteur stocké dans le hash; les anciens hashs à 260 000 itérations sont migrés au prochain login). Les mots de passe prévisibles sont refusés.
+- Les quotas de connexion sont calculés par couple (pseudo, IP) pour qu'un tiers ne puisse pas verrouiller le compte d'un autre; un seuil plus haut couvre la force brute distribuée. Les requêtes authentifiées modifiant l'état sont limitées à 60 par minute et par utilisateur (compteur par processus).
+- La déconnexion révoque toutes les sessions du compte (`auth_version`), donc un cookie volé devient inutilisable.
+- Le journal `audit_logs` n'est jamais effacé par la réinitialisation; `/api/audit` préfixe les événements envoyés par l'interface (`UI_`) pour qu'ils ne puissent pas imiter ceux du serveur. Le fichier SIEM est en rotation (10 Mo x 10).
+- Les ordres ont des frais de 0,1 % et un impact de prix plafonné à 0,1 % : acheter puis revendre en boucle ne crée plus de solde. Les dépôts de démo s'arrêtent à 1 000 000 USDT.
+- Les dépendances sont épinglées (`pip-audit` : aucune vulnérabilité connue au 02/12/2026).
+- Limite connue : les soldes sont en `DOUBLE PRECISION` (arrondis à 8 décimales côté serveur); un passage à `NUMERIC` demande une migration à planifier. L'inscription répond `409` quand le pseudo ou l'e-mail existe, ce qui permet de tester si un compte existe.
 - Les cookies de session sont `HttpOnly` et `SameSite=Strict`; les modifications exigent un jeton anti-CSRF.
 - Les tentatives de connexion et d'inscription sont limitées par adresse IP et identifiant, avec compteurs stockés dans PostgreSQL.
 - Les sessions sont liées à une version d'authentification vérifiée côté serveur; une réinitialisation de mot de passe ou un changement de privilège invalide les sessions antérieures.

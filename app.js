@@ -616,11 +616,10 @@
                 return;
             }
 
-            let finalNote = noteVal;
-            if (!vulns.xss) {
-                finalNote = escapeHtml(noteVal);
-            } else {
-                logSiemEvent('XSS_SIMULATION_BLOCKED', `Note échappée avant affichage : ${noteVal}`);
+            // La note est stockée brute ; elle est échappée uniquement à l'affichage.
+            const finalNote = noteVal;
+            if (vulns.xss) {
+                logSiemEvent('XSS_SIMULATION_BLOCKED', 'Note échappée à l’affichage, jamais interprétée comme HTML.');
             }
 
             try {
