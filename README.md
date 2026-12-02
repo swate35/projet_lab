@@ -2,9 +2,13 @@
 
 Laboratoire pédagogique de cryptomonnaie fictive. Le serveur utilise Flask et PostgreSQL, et l'interface HTML/CSS/JavaScript est servie comme template Jinja. Soldes, transactions et adresses sont simulés : aucun fonds ni portefeuille blockchain réel n'est connecté.
 
-Les cours sont fictifs et partagés par tous les comptes. Les achats font légèrement monter le cours de l'actif et les ventes le font baisser; une variation aléatoire périodique, avec de rares mouvements plus marqués, simule les imprévus du marché. Les transactions sont valorisées avec le cours lu côté serveur, pas avec un prix fourni par le navigateur. Les dépôts de démonstration créditent uniquement des USDT et ne déplacent pas directement le cours.
+Les cours sont fictifs et partagés par tous les comptes : ils sont stockés en base et vus à l'identique par tous les clients. Les achats font légèrement monter le cours de l'actif et les ventes le font baisser; une variation aléatoire toutes les 2 secondes, avec de rares mouvements plus marqués, simule les imprévus du marché. Les transactions sont valorisées avec le cours lu côté serveur, pas avec un prix fourni par le navigateur.
 
-Le portefeuille permet également de convertir les soldes fictifs entre USDT, EUR et USD. Les taux sont simulés par l'application (1 EUR = 1,08 USDT et 1 USD = 1 USDT) et ne correspondent pas à des cours de change réels. Le trading des cryptomonnaies reste coté en USDT.
+Les soldes et le trading sont en EUR (paires `ETH/EUR`, etc.). Le sélecteur de devise en haut de page (EUR, USD, USDT) ne change que l'affichage, avec des taux simulés (1 EUR = 1,08 USD = 1,08 USDT) : il n'y a plus de convertisseur. Les anciens soldes USDT/USD sont reportés sur le solde EUR au premier lancement.
+
+## Temps réel
+
+Le navigateur ouvre un flux Server-Sent Events (`/api/stream`) : cours, dernières transactions de tous les clients, portefeuille et ordres du compte (et inspecteur de base pour l'admin) sont poussés dès qu'ils changent, environ chaque seconde. Les bougies du graphique (1m, 5m, 15m, 1h) sont calculées par le serveur depuis l'historique de cours partagé (`/api/market/candles`). Si le flux se coupe, l'interface bascule sur un sondage `/api/market` toutes les 3 secondes et se reconnecte seule. Le carnet d'ordres est une profondeur simulée autour du cours, pas un vrai carnet.
 
 ## Lancement local
 
@@ -49,7 +53,7 @@ La première initialisation révoque les mots de passe de démonstration connus 
 
 Le fichier `apex_pro.db`, s'il est présent d'une ancienne version, n'est plus utilisé et n'est pas importé automatiquement. Conserve-le comme archive si son contenu doit être repris.
 
-Les nouveaux utilisateurs peuvent s'inscrire depuis la fenêtre d'accueil. Chaque compte reçoit un portefeuille de démonstration crédité de 10 000 USDT fictifs.
+Les nouveaux utilisateurs peuvent s'inscrire depuis la fenêtre d'accueil. Chaque compte reçoit un portefeuille de démonstration crédité de 10 000 EUR fictifs.
 
 Le CSS Tailwind est compilé et servi localement. Après avoir changé des classes Tailwind, exécute `npm install` puis `npm run build:css`; Node.js n'est pas nécessaire pour démarrer le serveur si `tailwind.css` existe déjà.
 
@@ -62,10 +66,10 @@ Les événements sont enregistrés en JSONL dans `logs/siem.jsonl` et dans la ta
 Le projet doit être déployé sur la VM privée désignée par le chef de projet, pas sur un hébergement partagé ni sur un poste personnel. La VM, PostgreSQL, le pare-feu, le nom de domaine privé et l'agent SIEM sont à préparer avec les groupes concernés. En dehors du mode local, `APP_ENV` vaut `production` et les cookies `Secure` sont activés par défaut, y compris si l'application est importée par WSGI. Pour écouter sur l'interface réseau de la VM, définir `HOST=0.0.0.0`, configurer HTTPS, limiter l'accès au réseau autorisé et conserver une valeur secrète stable d'au moins 32 caractères pour `FLASK_SECRET_KEY`. Le serveur intégré de Flask est destiné au développement. Sur la VM, lance l'application avec gunicorn via `wsgi.py` (qui valide la configuration et crée le schéma au démarrage) :
 
 ```bash
-gunicorn -w 2 -b 127.0.0.1:8000 wsgi:app
+gunicorn -k gthread -w 2 --threads 16 -b 127.0.0.1:8000 wsgi:app
 ```
 
-Place-la derrière un reverse proxy HTTPS (nginx, Caddy) qui envoie `X-Forwarded-For` et `X-Forwarded-Proto`, et définis `TRUSTED_PROXY_COUNT=1`. Sans cela, tous les clients partagent l'IP du proxy et les quotas de connexion deviennent globaux. Ne définis jamais `TRUSTED_PROXY_COUNT` si l'application est directement exposée : les en-têtes `X-Forwarded-*` seraient falsifiables.
+Place-la derrière un reverse proxy HTTPS (nginx, Caddy) qui envoie `X-Forwarded-For` et `X-Forwarded-Proto`, et définis `TRUSTED_PROXY_COUNT=1`. Sans cela, tous les clients partagent l'IP du proxy et les quotas de connexion deviennent globaux. Le flux temps réel garde une connexion ouverte par onglet : utilise des workers `gthread` comme ci-dessus et désactive la mise en tampon du proxy pour `/api/stream` (`proxy_buffering off;` avec nginx; l'application envoie déjà `X-Accel-Buffering: no`). Ne définis jamais `TRUSTED_PROXY_COUNT` si l'application est directement exposée : les en-têtes `X-Forwarded-*` seraient falsifiables.
 
 ## Périmètre sécurité
 
@@ -73,7 +77,7 @@ Place-la derrière un reverse proxy HTTPS (nginx, Caddy) qui envoie `X-Forwarded
 - Les quotas de connexion sont calculés par couple (pseudo, IP) pour qu'un tiers ne puisse pas verrouiller le compte d'un autre; un seuil plus haut couvre la force brute distribuée. Les requêtes authentifiées modifiant l'état sont limitées à 60 par minute et par utilisateur (compteur par processus).
 - La déconnexion révoque toutes les sessions du compte (`auth_version`), donc un cookie volé devient inutilisable.
 - Le journal `audit_logs` n'est jamais effacé par la réinitialisation; `/api/audit` préfixe les événements envoyés par l'interface (`UI_`) pour qu'ils ne puissent pas imiter ceux du serveur. Le fichier SIEM est en rotation (10 Mo x 10).
-- Les ordres ont des frais de 0,1 % et un impact de prix plafonné à 0,1 % : acheter puis revendre en boucle ne crée plus de solde. Les dépôts de démo s'arrêtent à 1 000 000 USDT.
+- Les ordres ont des frais de 0,1 % et un impact de prix plafonné à 0,1 % : acheter puis revendre en boucle ne crée plus de solde. Les dépôts de démo s'arrêtent à 1 000 000 EUR.
 - Les dépendances sont épinglées (`pip-audit` : aucune vulnérabilité connue au 02/12/2026).
 - Limite connue : les soldes sont en `DOUBLE PRECISION` (arrondis à 8 décimales côté serveur); un passage à `NUMERIC` demande une migration à planifier. L'inscription répond `409` quand le pseudo ou l'e-mail existe, ce qui permet de tester si un compte existe.
 - Les cookies de session sont `HttpOnly` et `SameSite=Strict`; les modifications exigent un jeton anti-CSRF.
@@ -81,7 +85,7 @@ Place-la derrière un reverse proxy HTTPS (nginx, Caddy) qui envoie `X-Forwarded
 - Les sessions sont liées à une version d'authentification vérifiée côté serveur; une réinitialisation de mot de passe ou un changement de privilège invalide les sessions antérieures.
 - Les réponses HTTP incluent une politique CSP et des en-têtes de sécurité; les cookies `Secure` et HSTS sont activés derrière HTTPS. Chart.js et Font Awesome restent chargés depuis des CDN épinglés par empreinte SRI.
 - Les opérations de trading sont simulées, vérifiées côté serveur et enregistrées pour le SIEM.
-- Les clients ne voient que leur portefeuille et leur historique; l'inspection globale et la réinitialisation sont réservées à l'administrateur.
+- Les clients ne voient que leur portefeuille et leur historique (`/api/wallet/<id>` refuse l'accès au portefeuille d'un autre compte, sauf admin); le test IDOR du Cyber Audit Lab interroge cette politique et est réservé à l'administration; l'inspection globale et la réinitialisation sont réservées à l'administrateur.
 - L'inspecteur de base de données, les journaux d'audit et le Cyber Audit Lab sont réservés au compte administrateur, avec contrôle d'accès également côté API.
 - Les scénarios de vulnérabilité restent des simulations sans désactiver les contrôles serveur. Toute faille réelle volontaire doit être décidée avec le chef de projet et le groupe scénario avant implémentation.
 

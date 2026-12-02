@@ -4,13 +4,13 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ApexCrypto Pro Exchange & Cyber Security Lab</title>
-    
+
     <!-- Locally compiled Tailwind CSS -->
     <link rel="stylesheet" href="{{ url_for('asset', filename='tailwind.css') }}">
 
     <!-- FontAwesome Icons -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" integrity="sha384-iw3OoTErCYJJB9mCa8LNS2hbsQ7M3C0EpIsO/H5+EGAkPGc6rk+V8i04oW/K5xq0" crossorigin="anonymous">
-    
+
     <!-- Chart.js -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" integrity="sha384-vsrfeLOOY6KuIYKDlmVH5UiBmgIdB1oEf7p01YgWHuqmOHfZr374+odEv96n9tNC" crossorigin="anonymous"></script>
 
@@ -32,10 +32,9 @@
         </div>
     </div>
 
-    <!-- TOP GLOBAL HEADER (Binance / Pro Exchange Style) -->
+    <!-- TOP GLOBAL HEADER -->
     <header class="border-b border-[#2b2f36] bg-[#181a20] sticky top-0 z-50 text-xs">
         <div class="px-3 py-2 sm:px-4 lg:h-14 lg:py-0 flex flex-wrap items-center justify-between gap-y-2">
-            <!-- Left: Logo & Main Navigation -->
             <div class="flex min-w-0 items-center space-x-2 sm:space-x-6">
                 <div class="flex items-center space-x-2 cursor-pointer" data-action="switchTab" data-value="trading">
                     <div class="w-8 h-8 rounded bg-gradient-to-tr from-amber-500 to-amber-300 flex items-center justify-center text-black font-extrabold text-lg shadow">
@@ -43,25 +42,10 @@
                     </div>
                     <div class="flex flex-col">
                         <span class="font-extrabold text-sm text-white tracking-wider">APEX<span class="text-amber-400">PRO</span></span>
-                        <span class="text-[9px] text-gray-400 tracking-tight font-mono">FINTECH LAB v3.0</span>
+                        <span class="text-[9px] text-gray-400 tracking-tight font-mono">FINTECH LAB v4.0</span>
                     </div>
                 </div>
 
-                <!-- Pair Selector Dropdown Trigger -->
-                <div class="relative">
-                    <button data-action="togglePairDropdown" class="flex items-center space-x-2 bg-[#2b2f36]/60 hover:bg-[#2b2f36] px-3 py-1.5 rounded text-white font-bold transition">
-                        <span id="header-pair-icon">Ξ</span>
-                        <span id="header-pair-name" class="font-mono">ETH/USDT</span>
-                        <i class="fa-solid fa-chevron-down text-[10px] text-gray-400"></i>
-                    </button>
-                    <!-- Pair Selector Dropdown Modal -->
-                    <div id="pair-dropdown" class="hidden absolute top-10 left-0 w-64 bg-[#181a20] border border-[#2b2f36] rounded-lg shadow-2xl z-50 p-2 space-y-1 max-h-80 overflow-y-auto">
-                        <div class="text-[10px] text-gray-400 font-bold uppercase px-2 py-1">Marchés Spot (10 Altcoins)</div>
-                        <div id="pair-list-items" class="space-y-0.5"></div>
-                    </div>
-                </div>
-
-                <!-- Nav Menu -->
                 <nav class="hidden xl:flex items-center space-x-1">
                     <button data-action="switchTab" data-value="trading" id="nav-trading" class="nav-btn px-3 py-1.5 rounded font-bold text-amber-400 bg-[#2b2f36]">
                         <i class="fa-solid fa-chart-candlestick mr-1.5"></i>Trade / Spot
@@ -84,19 +68,31 @@
                 </nav>
             </div>
 
-            <!-- Right: User Account & Wallet Summary -->
-            <div class="flex items-center space-x-4">
+            <div class="flex items-center space-x-2 sm:space-x-3">
+                <!-- Connection status -->
+                <div id="live-status" class="live-pill" data-state="connecting" title="Flux temps réel">
+                    <span class="live-dot"></span><span id="live-status-label">Connexion…</span>
+                </div>
+
+                <!-- Display currency -->
+                <label class="flex items-center space-x-1 bg-[#0b0e11] px-2 py-1 rounded border border-[#2b2f36]">
+                    <i class="fa-solid fa-coins text-amber-400" aria-hidden="true"></i>
+                    <span class="sr-only">Devise d'affichage</span>
+                    <select id="currency-select" data-change-action="setDisplayCurrency" class="bg-transparent text-white font-bold focus:outline-none cursor-pointer">
+                        <option value="EUR" class="bg-[#181a20]">EUR €</option>
+                        <option value="USD" class="bg-[#181a20]">USD $</option>
+                        <option value="USDT" class="bg-[#181a20]">USDT ₮</option>
+                    </select>
+                </label>
+
                 <div class="hidden sm:flex items-center space-x-3 bg-[#0b0e11] px-3 py-1 rounded border border-[#2b2f36]">
                     <div class="text-right">
-                        <div class="text-[10px] text-gray-400">Total Solde Estimé</div>
-                        <div class="font-mono font-bold text-emerald-400 text-xs" id="header-portfolio-balance">$0.00 USDT</div>
+                        <div class="text-[10px] text-gray-400">Solde estimé</div>
+                        <div class="font-mono font-bold text-emerald-400 text-xs" id="header-portfolio-balance">0,00 €</div>
                     </div>
                 </div>
 
-                <!-- User Profile Dropdown -->
-                <div class="flex items-center space-x-2" id="header-user-section">
-                    <!-- Dynamic rendering -->
-                </div>
+                <div class="flex items-center space-x-2" id="header-user-section"></div>
             </div>
         </div>
 
@@ -122,195 +118,180 @@
         </nav>
     </header>
 
-    <!-- LIVE PAIR TICKER STATS BAR (24h Market Summary) -->
-    <section class="market-summary bg-[#181a20] border-b border-[#2b2f36] px-4 py-2 text-xs flex items-center justify-between overflow-x-auto whitespace-nowrap font-mono-pro">
-        <div class="market-summary-values flex items-center space-x-6 text-xs">
-            <div>
-                <span class="text-gray-400">Prix Direct:</span>
-                <span id="stat-price" class="text-base font-bold text-pro-green ml-2">$0.00</span>
-            </div>
-            <div>
-                <span class="text-gray-400">Var 24h:</span>
-                <span id="stat-change" class="font-bold text-pro-green ml-1">+0.00%</span>
-            </div>
-            <div class="hidden md:block">
-                <span class="text-gray-400">Haut 24h:</span>
-                <span id="stat-high" class="text-gray-200 ml-1">$0.00</span>
-            </div>
-            <div class="hidden md:block">
-                <span class="text-gray-400">Bas 24h:</span>
-                <span id="stat-low" class="text-gray-200 ml-1">$0.00</span>
-            </div>
-            <div class="hidden lg:block">
-                <span class="text-gray-400">Volume 24h (USDT):</span>
-                <span id="stat-volume" class="text-gray-200 ml-1">$0.00</span>
+    <!-- LIVE TICKER STRIP (toutes les paires) -->
+    <div id="ticker-strip" class="ticker-strip" aria-label="Cours en direct"></div>
+
+    <!-- PAIR SUMMARY BAR -->
+    <section class="market-summary bg-[#181a20] border-b border-[#2b2f36] px-3 sm:px-4 py-2 text-xs flex items-center gap-x-5 gap-y-2 flex-wrap font-mono-pro">
+        <div class="relative">
+            <button data-action="togglePairDropdown" class="flex items-center space-x-2 bg-[#2b2f36]/60 hover:bg-[#2b2f36] px-3 py-1.5 rounded text-white font-bold transition">
+                <span id="header-pair-icon" class="text-amber-400">Ξ</span>
+                <span id="header-pair-name" class="font-mono text-sm">ETH/EUR</span>
+                <i class="fa-solid fa-chevron-down text-[10px] text-gray-400"></i>
+            </button>
+            <div id="pair-dropdown" class="hidden absolute top-10 left-0 w-72 bg-[#181a20] border border-[#2b2f36] rounded-lg shadow-2xl z-40 p-2 space-y-1 max-h-80 overflow-y-auto">
+                <div class="text-[10px] text-gray-400 font-bold uppercase px-2 py-1">Marchés Spot (10 altcoins)</div>
+                <div id="pair-list-items" class="space-y-0.5"></div>
             </div>
         </div>
 
-        <div class="market-summary-status flex items-center space-x-2 text-[11px]">
-            <span class="inline-block w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-            <span class="text-gray-400">Système Spot Actif</span>
+        <div class="market-summary-values flex items-center gap-x-6 gap-y-1 flex-wrap">
+            <div>
+                <span id="stat-price" class="text-xl font-bold text-pro-green">0,00 €</span>
+                <span id="stat-price-eur" class="ml-2 text-[11px] text-gray-500"></span>
+            </div>
+            <div>
+                <div class="text-[10px] text-gray-500">Var. 24h</div>
+                <div id="stat-change" class="font-bold text-pro-green">+0,00%</div>
+            </div>
+            <div class="hidden md:block">
+                <div class="text-[10px] text-gray-500">Haut 24h</div>
+                <div id="stat-high" class="text-gray-200">0,00</div>
+            </div>
+            <div class="hidden md:block">
+                <div class="text-[10px] text-gray-500">Bas 24h</div>
+                <div id="stat-low" class="text-gray-200">0,00</div>
+            </div>
+            <div class="hidden lg:block">
+                <div class="text-[10px] text-gray-500">Volume 24h (<span data-cur-label>EUR</span>)</div>
+                <div id="stat-volume" class="text-gray-200">0,00</div>
+            </div>
         </div>
     </section>
 
     <!-- MAIN WORKSPACE CONTENT -->
-    <main class="flex-grow p-2 sm:p-4 max-w-[1800px] w-full mx-auto space-y-4">
+    <main class="flex-grow p-2 sm:p-3 max-w-[1800px] w-full mx-auto space-y-3">
 
-        <!-- ========================================== -->
-        <!-- TAB 1: PRO TRADING WORKSPACE              -->
-        <!-- ========================================== -->
-        <div id="tab-trading" class="tab-content grid grid-cols-1 lg:grid-cols-12 gap-3">
-            
-            <!-- Left 8 Cols: Chart & Market Trades -->
-            <div class="lg:col-span-8 flex flex-col space-y-3">
-                <!-- CHART CONTAINER CARD -->
-                <div class="trading-chart-card bg-[#181a20] border border-[#2b2f36] rounded-lg p-4 flex flex-col h-[460px]">
-                    <!-- Chart Controls Header -->
-                    <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#2b2f36] text-xs">
-                        <div class="flex items-center space-x-3">
-                            <span class="font-bold text-white text-sm" id="chart-title">ETH/USDT Spot</span>
-                            <!-- Timeframe Selectors -->
-                            <div class="flex bg-[#0b0e11] p-0.5 rounded border border-[#2b2f36]">
-                                <button data-action="setTimeframe" data-value="1m" class="tf-btn text-[10px] px-2 py-1 rounded text-gray-400 hover:text-white">1m</button>
-                                <button data-action="setTimeframe" data-value="5m" class="tf-btn text-[10px] px-2 py-1 rounded text-gray-400 hover:text-white">5m</button>
-                                <button data-action="setTimeframe" data-value="15m" class="tf-btn text-[10px] px-2 py-1 rounded bg-amber-500 text-black font-bold">15m</button>
-                                <button data-action="setTimeframe" data-value="1h" class="tf-btn text-[10px] px-2 py-1 rounded text-gray-400 hover:text-white">1h</button>
-                                <button data-action="setTimeframe" data-value="1D" class="tf-btn text-[10px] px-2 py-1 rounded text-gray-400 hover:text-white">1D</button>
-                            </div>
-                        </div>
+        <!-- TAB 1: TRADING -->
+        <div id="tab-trading" class="tab-content grid grid-cols-1 xl:grid-cols-12 gap-2">
 
-                        <div class="flex items-center space-x-2">
-                            <!-- Chart Style Toggle (Candlestick vs Line) -->
-                            <button data-action="toggleChartType" data-value="line" id="btn-chart-line" class="px-2.5 py-1 rounded bg-[#2b2f36] text-amber-400 text-xs font-bold">
-                                <i class="fa-solid fa-chart-line mr-1"></i>Ligne
-                            </button>
-                            <button data-action="toggleChartType" data-value="bar" id="btn-chart-candle" class="px-2.5 py-1 rounded bg-[#0b0e11] text-gray-400 hover:text-white text-xs">
-                                <i class="fa-solid fa-chart-simple mr-1"></i>Chandeliers
-                            </button>
-                        </div>
+            <!-- Left: order book + market trades -->
+            <div class="order-3 xl:order-1 xl:col-span-3 flex flex-col gap-2">
+                <div class="bg-[#181a20] border border-[#2b2f36] rounded-lg p-3">
+                    <div class="font-bold text-gray-300 pb-2 border-b border-[#2b2f36] flex justify-between items-center text-xs">
+                        <span><i class="fa-solid fa-bars-staggered text-amber-400 mr-2"></i>Carnet d'ordres</span>
+                        <span class="text-[10px] text-gray-500">profondeur simulée</span>
                     </div>
-
-                    <!-- Canvas Area -->
-                    <div class="relative flex-grow w-full mt-2">
-                        <canvas id="mainTradingChart"></canvas>
+                    <div class="mt-2 font-mono-pro text-[11px]">
+                        <div class="grid grid-cols-3 text-gray-500 pb-1 text-right">
+                            <span class="text-left">Prix (<span data-cur-label>EUR</span>)</span>
+                            <span>Quantité</span>
+                            <span>Total</span>
+                        </div>
+                        <div id="orderbook-asks-container" class="py-1"></div>
+                        <div class="py-1.5 my-1 bg-[#0b0e11] text-center font-bold border-y border-[#2b2f36] text-sm flex justify-between px-3" id="orderbook-middle-price">
+                            <span id="orderbook-mid-value" class="text-pro-green">0,00</span>
+                            <span class="text-[10px] text-gray-400 font-normal" id="orderbook-spread">Spread 0,16 %</span>
+                        </div>
+                        <div id="orderbook-bids-container" class="py-1"></div>
                     </div>
                 </div>
 
-                <!-- BOTTOM ROW: MARKET TRADES & OPEN ORDERS -->
-                <div class="grid grid-cols-1 gap-3 text-xs">
-                    <!-- Live Market Trades Stream -->
-                    <div class="bg-[#181a20] border border-[#2b2f36] rounded-lg p-3">
-                        <div class="font-bold text-gray-300 pb-2 border-b border-[#2b2f36] flex justify-between items-center">
-                            <span><i class="fa-solid fa-arrow-right-arrow-left text-amber-400 mr-2"></i>Dernières Transactions du Marché</span>
-                            <span class="text-[10px] text-gray-500 font-mono">Temps Réel</span>
-                        </div>
-                        <div class="mt-2 space-y-1 font-mono-pro max-h-48 overflow-y-auto" id="live-market-trades">
-                            <!-- Rendered dynamically -->
-                        </div>
+                <div class="bg-[#181a20] border border-[#2b2f36] rounded-lg p-3 text-xs">
+                    <div class="font-bold text-gray-300 pb-2 border-b border-[#2b2f36] flex justify-between items-center">
+                        <span><i class="fa-solid fa-arrow-right-arrow-left text-amber-400 mr-2"></i>Transactions du marché</span>
+                        <span class="text-[10px] text-emerald-400 font-mono">tous les clients · direct</span>
                     </div>
+                    <div class="grid grid-cols-3 text-gray-500 text-[10px] pt-2 text-right font-mono-pro">
+                        <span class="text-left">Prix</span><span>Quantité</span><span>Heure</span>
+                    </div>
+                    <div class="mt-1 space-y-1 font-mono-pro max-h-56 overflow-y-auto" id="live-market-trades"></div>
                 </div>
             </div>
 
-            <!-- Right 4 Cols: Order Book & Order Form -->
-            <div class="lg:col-span-4 flex flex-col space-y-3">
-                
-                <!-- ORDER BOOK CARD -->
-                <div class="bg-[#181a20] border border-[#2b2f36] rounded-lg p-3">
-                    <div class="font-bold text-gray-300 pb-2 border-b border-[#2b2f36] flex justify-between items-center text-xs">
-                        <span><i class="fa-solid fa-bars-staggered text-amber-400 mr-2"></i>Carnet d'Ordres (Order Book)</span>
-                        <span class="text-[10px] text-gray-500">Carnet Spot</span>
+            <!-- Center: chart -->
+            <div class="order-1 xl:order-2 xl:col-span-6 flex flex-col gap-2">
+                <div class="trading-chart-card bg-[#181a20] border border-[#2b2f36] rounded-lg p-3 flex flex-col h-[440px] xl:h-[560px]">
+                    <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#2b2f36] text-xs">
+                        <div class="flex items-center space-x-3">
+                            <span class="font-bold text-white text-sm" id="chart-title">ETH/EUR</span>
+                            <div class="flex bg-[#0b0e11] p-0.5 rounded border border-[#2b2f36]" id="timeframe-group">
+                                <button data-action="setTimeframe" data-value="1m" class="tf-btn text-[11px] px-2 py-1 rounded bg-amber-500 text-black font-bold">1m</button>
+                                <button data-action="setTimeframe" data-value="5m" class="tf-btn text-[11px] px-2 py-1 rounded text-gray-400 hover:text-white">5m</button>
+                                <button data-action="setTimeframe" data-value="15m" class="tf-btn text-[11px] px-2 py-1 rounded text-gray-400 hover:text-white">15m</button>
+                                <button data-action="setTimeframe" data-value="1h" class="tf-btn text-[11px] px-2 py-1 rounded text-gray-400 hover:text-white">1h</button>
+                            </div>
+                        </div>
+                        <div class="flex items-center space-x-2">
+                            <span class="text-[10px] text-gray-500 hidden sm:inline">cours partagé par tous les clients</span>
+                            <button data-action="toggleChartType" data-value="candle" id="btn-chart-candle" class="px-2.5 py-1 rounded bg-[#2b2f36] text-amber-400 text-xs font-bold">
+                                <i class="fa-solid fa-chart-simple mr-1"></i>Bougies
+                            </button>
+                            <button data-action="toggleChartType" data-value="line" id="btn-chart-line" class="px-2.5 py-1 rounded bg-[#0b0e11] text-gray-400 hover:text-white text-xs">
+                                <i class="fa-solid fa-chart-line mr-1"></i>Ligne
+                            </button>
+                        </div>
                     </div>
-
-                    <div class="mt-2 font-mono-pro text-[11px]">
-                        <div class="grid grid-cols-3 text-gray-500 pb-1 border-b border-[#2b2f36] text-right">
-                            <span class="text-left">Prix (USDT)</span>
-                            <span>Taille</span>
-                            <span>Total</span>
-                        </div>
-
-                        <!-- Asks / Ventes (Red) -->
-                        <div id="orderbook-asks-container" class="space-y-0.5 py-1"></div>
-
-                        <!-- Current Spread / Price Display -->
-                        <div class="py-1.5 my-1 bg-[#0b0e11] text-center font-bold text-pro-green border-y border-[#2b2f36] text-sm flex justify-between px-3" id="orderbook-middle-price">
-                            <span>$0.00</span>
-                            <span class="text-[10px] text-gray-400 font-normal">Spread: 0.01</span>
-                        </div>
-
-                        <!-- Bids / Achats (Green) -->
-                        <div id="orderbook-bids-container" class="space-y-0.5 py-1"></div>
+                    <div class="relative flex-grow w-full mt-2">
+                        <canvas id="mainTradingChart"></canvas>
+                        <div id="chart-empty" class="hidden absolute inset-0 flex items-center justify-center text-gray-500 text-xs">Historique en cours de constitution…</div>
                     </div>
                 </div>
 
-                <!-- TRADE EXECUTION PANEL -->
+                <div class="bg-[#181a20] border border-[#2b2f36] rounded-lg p-3 text-xs">
+                    <div class="font-bold text-gray-300 pb-2 border-b border-[#2b2f36] flex justify-between items-center">
+                        <span><i class="fa-solid fa-receipt text-amber-400 mr-2"></i>Mes derniers ordres</span>
+                        <span class="text-[10px] text-gray-500" id="mini-orders-count">0 ordre</span>
+                    </div>
+                    <div class="mt-2 space-y-1 font-mono-pro" id="mini-orders"></div>
+                </div>
+            </div>
+
+            <!-- Right: order form + markets list -->
+            <div class="order-2 xl:order-3 xl:col-span-3 flex flex-col gap-2">
                 <div class="bg-[#181a20] border border-[#2b2f36] rounded-lg p-4">
-                    <!-- Buy / Sell Toggle Tabs -->
-                    <div class="grid grid-cols-2 gap-2 mb-4">
-                        <button id="tab-buy-btn" data-action="setTradeSide" data-value="BUY" class="py-2 rounded font-extrabold text-xs bg-pro-green text-black transition">
-                            ACHETER
-                        </button>
-                        <button id="tab-sell-btn" data-action="setTradeSide" data-value="SELL" class="py-2 rounded font-extrabold text-xs bg-[#2b2f36] text-gray-400 hover:text-white transition">
-                            VENDRE
-                        </button>
+                    <div class="grid grid-cols-2 gap-2 mb-3">
+                        <button id="tab-buy-btn" data-action="setTradeSide" data-value="BUY" class="py-2 rounded font-extrabold text-xs bg-pro-green text-black transition">ACHETER</button>
+                        <button id="tab-sell-btn" data-action="setTradeSide" data-value="SELL" class="py-2 rounded font-extrabold text-xs bg-[#2b2f36] text-gray-400 hover:text-white transition">VENDRE</button>
                     </div>
 
-                    <!-- Market / Limit Mode Select -->
                     <div class="flex justify-between items-center mb-3 text-xs">
-                        <div class="flex space-x-2">
-                            <button data-action="setOrderMode" data-value="MARKET" id="btn-mode-market" class="px-2.5 py-1 rounded bg-[#2b2f36] text-amber-400 font-bold">Au Marché</button>
-                            <button data-action="setOrderMode" data-value="LIMIT" id="btn-mode-limit" class="px-2.5 py-1 rounded bg-[#0b0e11] text-gray-400 hover:text-white">Limite</button>
-                        </div>
+                        <span class="px-2.5 py-1 rounded bg-[#2b2f36] text-amber-400 font-bold">Au marché</span>
                         <span class="text-[11px] text-gray-400" id="trade-side-indicator">Achat Spot</span>
                     </div>
 
                     <form id="order-execution-form" data-submit-action="handleTradeSubmission" class="space-y-3 text-xs">
-                        <!-- Limit Price Field (Visible only in Limit Mode) -->
-                        <div id="limit-price-group" class="hidden">
-                            <label class="block text-gray-400 text-[11px] mb-1">Prix Limite (USDT)</label>
-                            <input type="number" step="any" id="order-limit-price" class="w-full bg-[#0b0e11] border border-[#2b2f36] rounded p-2 text-white font-mono focus:border-amber-500 focus:outline-none">
-                        </div>
-
-                        <!-- Amount Input -->
                         <div>
                             <div class="flex justify-between mb-1 text-[11px]">
-                                <span class="text-gray-400">Montant</span>
-                                <span class="text-gray-400">Disponible: <strong id="trade-avail-bal" class="text-white font-mono">0.00 USDT</strong></span>
+                                <span class="text-gray-400">Quantité</span>
+                                <span class="text-gray-400">Dispo : <strong id="trade-avail-bal" class="text-white font-mono">0,00 €</strong></span>
                             </div>
                             <div class="relative">
-                                <input type="number" step="any" id="order-amount-input" data-input-action="calculateOrderSummary" placeholder="0.00" required class="w-full bg-[#0b0e11] border border-[#2b2f36] rounded p-2 text-white font-mono focus:border-amber-500 focus:outline-none pr-16">
+                                <input type="number" step="any" min="0" id="order-amount-input" data-input-action="calculateOrderSummary" placeholder="0.00" required class="w-full bg-[#0b0e11] border border-[#2b2f36] rounded p-2 text-white font-mono focus:border-amber-500 focus:outline-none pr-16">
                                 <span class="absolute right-3 top-2 font-bold text-gray-500 font-mono" id="trade-symbol-label">ETH</span>
                             </div>
                         </div>
 
-                        <!-- Percentage Slider Quick Buttons -->
-                        <div class="grid grid-cols-4 gap-1">
-                            <button type="button" data-action="setOrderPercent" data-value="0.25" class="py-1 bg-[#0b0e11] hover:bg-[#2b2f36] border border-[#2b2f36] rounded text-[10px] text-gray-300 font-mono">25%</button>
-                            <button type="button" data-action="setOrderPercent" data-value="0.50" class="py-1 bg-[#0b0e11] hover:bg-[#2b2f36] border border-[#2b2f36] rounded text-[10px] text-gray-300 font-mono">50%</button>
-                            <button type="button" data-action="setOrderPercent" data-value="0.75" class="py-1 bg-[#0b0e11] hover:bg-[#2b2f36] border border-[#2b2f36] rounded text-[10px] text-gray-300 font-mono">75%</button>
-                            <button type="button" data-action="setOrderPercent" data-value="1.00" class="py-1 bg-[#0b0e11] hover:bg-[#2b2f36] border border-[#2b2f36] rounded text-[10px] text-gray-300 font-mono">100%</button>
-                        </div>
-
-                        <!-- Cyber Lab Note / Label Field (XSS Vulnerability Vector) -->
                         <div>
-                            <label class="block text-gray-400 text-[10px] mb-1">
-                                Libellé de Transaction <span class="text-purple-400">(Lab XSS Vector)</span>
-                            </label>
-                            <input type="text" id="order-note-input" placeholder="Ex: Ordre DCA Achat..." class="w-full bg-[#0b0e11] border border-[#2b2f36] rounded p-1.5 text-xs text-gray-300 focus:border-purple-500 focus:outline-none">
+                            <input type="range" min="0" max="100" step="1" value="0" id="order-percent-range" data-input-action="orderPercentRange" class="order-range" aria-label="Part du solde disponible">
+                            <div class="grid grid-cols-4 gap-1 mt-1">
+                                <button type="button" data-action="setOrderPercent" data-value="0.25" class="py-1 bg-[#0b0e11] hover:bg-[#2b2f36] border border-[#2b2f36] rounded text-[10px] text-gray-300 font-mono">25%</button>
+                                <button type="button" data-action="setOrderPercent" data-value="0.50" class="py-1 bg-[#0b0e11] hover:bg-[#2b2f36] border border-[#2b2f36] rounded text-[10px] text-gray-300 font-mono">50%</button>
+                                <button type="button" data-action="setOrderPercent" data-value="0.75" class="py-1 bg-[#0b0e11] hover:bg-[#2b2f36] border border-[#2b2f36] rounded text-[10px] text-gray-300 font-mono">75%</button>
+                                <button type="button" data-action="setOrderPercent" data-value="1.00" class="py-1 bg-[#0b0e11] hover:bg-[#2b2f36] border border-[#2b2f36] rounded text-[10px] text-gray-300 font-mono">100%</button>
+                            </div>
                         </div>
 
-                        <!-- Cost Summary Box -->
+                        <div>
+                            <label class="block text-gray-400 text-[10px] mb-1" for="order-note-input">Libellé de transaction (optionnel)</label>
+                            <input type="text" id="order-note-input" maxlength="200" placeholder="Ex : ordre DCA" class="w-full bg-[#0b0e11] border border-[#2b2f36] rounded p-1.5 text-xs text-gray-300 focus:border-amber-500 focus:outline-none">
+                        </div>
+
                         <div class="bg-[#0b0e11] p-2.5 rounded border border-[#2b2f36] space-y-1 font-mono text-[11px]">
                             <div class="flex justify-between text-gray-400">
-                                <span>Frais de Taker (0.1%):</span>
-                                <span id="summary-fee" class="text-gray-200">0.00 USDT</span>
+                                <span>Prix au marché</span>
+                                <span id="summary-price" class="text-gray-200">0,00 €</span>
+                            </div>
+                            <div class="flex justify-between text-gray-400">
+                                <span>Frais (0,1 %)</span>
+                                <span id="summary-fee" class="text-gray-200">0,00 €</span>
                             </div>
                             <div class="flex justify-between font-bold border-t border-[#2b2f36] pt-1">
-                                <span class="text-gray-300">Valeur Totale Est.:</span>
-                                <span id="summary-total" class="text-pro-green">0.00 USDT</span>
+                                <span class="text-gray-300" id="summary-total-label">Total estimé</span>
+                                <span id="summary-total" class="text-pro-green">0,00 €</span>
                             </div>
                         </div>
 
-                        <!-- Submit Button -->
                         <button type="submit" id="btn-submit-order" class="w-full py-3 rounded font-extrabold text-sm bg-pro-green text-black hover:opacity-90 shadow-lg transition flex items-center justify-center space-x-2">
                             <i class="fa-solid fa-bolt"></i>
                             <span id="btn-order-label">Acheter ETH</span>
@@ -318,9 +299,18 @@
                     </form>
                 </div>
 
+                <div class="bg-[#181a20] border border-[#2b2f36] rounded-lg p-3 text-xs">
+                    <div class="font-bold text-gray-300 pb-2 border-b border-[#2b2f36] flex justify-between items-center">
+                        <span><i class="fa-solid fa-fire text-amber-400 mr-2"></i>Marchés</span>
+                        <span class="text-[10px] text-gray-500" data-cur-label>EUR</span>
+                    </div>
+                    <input type="search" id="market-list-search" data-input-action="filterMarketList" placeholder="Rechercher…" class="mt-2 w-full bg-[#0b0e11] border border-[#2b2f36] rounded px-2 py-1.5 text-xs text-white focus:outline-none focus:border-amber-500">
+                    <div id="market-list" class="mt-2 space-y-0.5 max-h-72 overflow-y-auto"></div>
+                </div>
             </div>
         </div>
 
+        <!-- TAB: HISTORY -->
         <div id="tab-history" class="tab-content hidden space-y-4">
             <section class="bg-[#181a20] border border-[#2b2f36] rounded-lg p-5">
                 <div class="mb-4 flex items-center justify-between border-b border-[#2b2f36] pb-3">
@@ -329,23 +319,19 @@
                     </h2>
                     <span id="user-tx-count" class="text-xs text-gray-500">0 transactions</span>
                 </div>
-                <div class="space-y-2 font-mono" id="user-order-history">
-                    <!-- Rendered dynamically -->
-                </div>
+                <div class="space-y-2 font-mono" id="user-order-history"></div>
             </section>
         </div>
 
-        <!-- ========================================== -->
-        <!-- TAB 2: ALL MARKETS OVERVIEW TABLE         -->
-        <!-- ========================================== -->
+        <!-- TAB: MARKETS -->
         <div id="tab-markets" class="tab-content hidden space-y-4">
             <div class="bg-[#181a20] border border-[#2b2f36] rounded-lg p-5">
                 <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-4">
                     <div>
                         <h2 class="text-lg font-bold text-white flex items-center">
-                            <i class="fa-solid fa-chart-pie text-amber-400 mr-2"></i>Vue d'Ensemble des Marchés Spot (10 Altcoins)
+                            <i class="fa-solid fa-chart-pie text-amber-400 mr-2"></i>Vue d'ensemble des marchés Spot
                         </h2>
-                        <p class="text-xs text-gray-400">Toutes les paires de trading disponibles sur la plateforme ApexPro.</p>
+                        <p class="text-xs text-gray-400">Cours partagés entre tous les clients, mis à jour en direct.</p>
                     </div>
                     <input type="text" id="market-search-input" data-keyup-action="filterMarketTable" placeholder="Rechercher un actif..." class="bg-[#0b0e11] border border-[#2b2f36] rounded px-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-500 w-full sm:w-64">
                 </div>
@@ -355,111 +341,58 @@
                         <thead>
                             <tr class="text-gray-500 border-b border-[#2b2f36] pb-2">
                                 <th class="p-3">Paire / Crypto</th>
-                                <th class="p-3">Dernier Prix</th>
+                                <th class="p-3">Dernier prix</th>
                                 <th class="p-3">Variation 24h</th>
-                                <th class="market-mobile-extra p-3">Plus Haut 24h</th>
-                                <th class="market-mobile-extra p-3">Plus Bas 24h</th>
-                                <th class="market-mobile-extra p-3">Volume 24h (USDT)</th>
+                                <th class="market-mobile-extra p-3">Plus haut 24h</th>
+                                <th class="market-mobile-extra p-3">Plus bas 24h</th>
+                                <th class="market-mobile-extra p-3">Volume 24h (<span data-cur-label>EUR</span>)</th>
                                 <th class="p-3 text-right">Action</th>
                             </tr>
                         </thead>
-                        <tbody id="markets-table-body" class="divide-y divide-[#2b2f36]/60">
-                            <!-- Rendered dynamically -->
-                        </tbody>
+                        <tbody id="markets-table-body" class="divide-y divide-[#2b2f36]/60"></tbody>
                     </table>
                 </div>
             </div>
         </div>
 
-        <!-- ========================================== -->
-        <!-- TAB 3: WALLET & ASSET ALLOCATION           -->
-        <!-- ========================================== -->
+        <!-- TAB: WALLET -->
         <div id="tab-wallet" class="tab-content hidden space-y-4">
             <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                <!-- Left: Wallet Overview -->
                 <div class="bg-[#181a20] border border-[#2b2f36] rounded-lg p-5 space-y-5">
                     <div class="flex justify-between items-center border-b border-[#2b2f36] pb-3">
                         <h3 class="font-bold text-white text-base flex items-center">
-                            <i class="fa-solid fa-wallet text-amber-400 mr-2"></i>Mon Portefeuille Spot
+                            <i class="fa-solid fa-wallet text-amber-400 mr-2"></i>Mon portefeuille Spot
                         </h3>
-                        <span class="px-2 py-0.5 text-[10px] bg-emerald-950 text-emerald-400 rounded border border-emerald-800">Compte Actif</span>
+                        <span class="px-2 py-0.5 text-[10px] bg-emerald-950 text-emerald-400 rounded border border-emerald-800">Compte actif</span>
                     </div>
 
                     <div class="bg-[#0b0e11] p-4 rounded-lg border border-[#2b2f36]">
-                        <span class="text-[11px] text-gray-400 uppercase font-semibold">Valeur Totale Estimée</span>
-                        <div class="text-3xl font-mono-pro font-extrabold text-white mt-1" id="wallet-total-est">$0.00</div>
-                        <div class="text-xs text-pro-green mt-1"><i class="fa-solid fa-circle-up mr-1"></i>Solde fictif du laboratoire local</div>
+                        <span class="text-[11px] text-gray-400 uppercase font-semibold">Valeur totale estimée</span>
+                        <div class="text-3xl font-mono-pro font-extrabold text-white mt-1" id="wallet-total-est">0,00 €</div>
+                        <div class="text-xs text-gray-400 mt-2 flex justify-between">
+                            <span>Disponible en espèces</span>
+                            <strong id="wallet-cash" class="text-white font-mono">0,00 €</strong>
+                        </div>
+                        <div class="text-[10px] text-gray-500 mt-2">Les soldes sont tenus en EUR ; la devise choisie en haut de page ne change que l'affichage (taux simulés).</div>
                     </div>
 
-                    <!-- Deposit Fiat Action -->
                     <div class="space-y-2">
-                        <span class="text-xs font-bold text-gray-400 uppercase">Crédit de démonstration USDT (fictif)</span>
+                        <span class="text-xs font-bold text-gray-400 uppercase">Crédit de démonstration (fictif)</span>
                         <div class="grid grid-cols-3 gap-2">
-                            <button data-action="quickDepositUSDT" data-value="1000" class="py-2 bg-[#2b2f36] hover:bg-gray-700 text-xs font-bold text-amber-400 rounded border border-gray-600">+1 000 USDT</button>
-                            <button data-action="quickDepositUSDT" data-value="5000" class="py-2 bg-[#2b2f36] hover:bg-gray-700 text-xs font-bold text-amber-400 rounded border border-gray-600">+5 000 USDT</button>
-                            <button data-action="quickDepositUSDT" data-value="10000" class="py-2 bg-[#2b2f36] hover:bg-gray-700 text-xs font-bold text-amber-400 rounded border border-gray-600">+10 000 USDT</button>
-                        </div>
-                    </div>
-
-                    <div class="rounded-lg border border-[#2b2f36] bg-[#0b0e11] p-3 space-y-3">
-                        <div>
-                            <h4 class="text-xs font-bold uppercase text-gray-200">Convertisseur de devises</h4>
-                            <p id="conversion-rate" class="mt-1 text-[10px] text-gray-400" aria-live="polite">Taux simulés</p>
-                            <p class="mt-1 text-[10px] text-gray-500">Simulation uniquement; le trading crypto reste en USDT.</p>
-                        </div>
-                        <div class="grid grid-cols-2 gap-2">
-                            <label class="text-[10px] text-gray-400">
-                                De
-                                <select id="conversion-from" class="mt-1 w-full rounded border border-[#2b2f36] bg-[#181a20] px-2 py-2 text-xs text-white">
-                                    <option value="USDT">USDT</option>
-                                    <option value="EUR">EUR</option>
-                                    <option value="USD">USD</option>
-                                </select>
-                            </label>
-                            <label class="text-[10px] text-gray-400">
-                                Vers
-                                <select id="conversion-to" class="mt-1 w-full rounded border border-[#2b2f36] bg-[#181a20] px-2 py-2 text-xs text-white">
-                                    <option value="EUR">EUR</option>
-                                    <option value="USDT">USDT</option>
-                                    <option value="USD">USD</option>
-                                </select>
-                            </label>
-                        </div>
-                        <label class="block text-[10px] text-gray-400">
-                            Montant disponible : <span id="conversion-available">0.00 USDT</span>
-                            <input id="conversion-amount" type="number" min="0.01" step="0.01" placeholder="0.00" class="mt-1 w-full rounded border border-[#2b2f36] bg-[#181a20] px-3 py-2 text-sm font-mono text-white">
-                        </label>
-                        <div class="flex items-center justify-between gap-2 text-xs">
-                            <span class="text-gray-400">Montant reçu estimé</span>
-                            <strong id="conversion-preview" class="font-mono text-emerald-400">0.00 EUR</strong>
-                        </div>
-                        <button id="conversion-submit" data-action="convertDemoCurrency" class="w-full rounded bg-amber-500 px-3 py-2 text-xs font-bold text-black hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-40" disabled>
-                            Convertir les soldes (simulation)
-                        </button>
-                    </div>
-
-                    <!-- IDOR Test Box -->
-                    <div class="p-3 bg-purple-950/30 border border-purple-500/30 rounded text-xs space-y-2">
-                        <div class="font-bold text-purple-300 flex items-center">
-                            <i class="fa-solid fa-user-gear mr-2"></i>Test d'Infiltration IDOR
-                        </div>
-                        <p class="text-gray-400 text-[11px]">Testez l'isolation côté serveur avec l'identifiant d'un autre client :</p>
-                        <div class="flex space-x-2">
-                            <input type="number" id="idor-input-user-id" value="2" class="w-16 bg-[#0b0e11] border border-[#2b2f36] rounded px-2 py-1 font-mono text-white">
-                            <button data-action="testIdorWalletAccess" class="flex-1 bg-purple-800 hover:bg-purple-700 text-white rounded font-bold px-2 py-1">Charger Wallet ID</button>
+                            <button data-action="quickDeposit" data-value="1000" class="py-2 bg-[#2b2f36] hover:bg-gray-700 text-xs font-bold text-amber-400 rounded border border-gray-600">+1 000 €</button>
+                            <button data-action="quickDeposit" data-value="5000" class="py-2 bg-[#2b2f36] hover:bg-gray-700 text-xs font-bold text-amber-400 rounded border border-gray-600">+5 000 €</button>
+                            <button data-action="quickDeposit" data-value="10000" class="py-2 bg-[#2b2f36] hover:bg-gray-700 text-xs font-bold text-amber-400 rounded border border-gray-600">+10 000 €</button>
                         </div>
                     </div>
                 </div>
 
-                <!-- Right 2 Cols: Asset Details & Keys -->
                 <div class="lg:col-span-2 space-y-4">
-                    <!-- Keys Box -->
                     <div class="bg-[#181a20] border border-[#2b2f36] rounded-lg p-4 space-y-2 text-xs font-mono-pro">
                         <div class="font-bold text-gray-300 mb-2 flex items-center">
-                            <i class="fa-solid fa-key text-amber-400 mr-2"></i>Clés & Adresses On-Chain
+                            <i class="fa-solid fa-key text-amber-400 mr-2"></i>Clés & adresses on-chain
                         </div>
                         <div class="bg-[#0b0e11] p-2 rounded border border-[#2b2f36] flex justify-between items-center">
-                            <span class="text-gray-500">Adresse Publique :</span>
+                            <span class="text-gray-500">Adresse publique :</span>
                             <span class="text-amber-400 truncate max-w-sm" id="wallet-pub-key-display">0x000...000</span>
                         </div>
                         <div class="bg-[#0b0e11] p-2 rounded border border-[#2b2f36] flex justify-between items-center">
@@ -468,22 +401,21 @@
                         </div>
                     </div>
 
-                    <!-- Assets Table -->
                     <div class="bg-[#181a20] border border-[#2b2f36] rounded-lg p-4">
-                        <h4 class="font-bold text-gray-300 text-xs mb-3">Répartition des actifs et devises</h4>
-                        <div class="wallet-assets-table-wrap overflow-x-auto">
+                        <h4 class="font-bold text-gray-300 text-xs mb-3">Répartition des actifs</h4>
+                        <div id="allocation-bar" class="allocation-bar" aria-hidden="true"></div>
+                        <div class="wallet-assets-table-wrap overflow-x-auto mt-3">
                             <table class="wallet-assets-table responsive-table w-full text-left text-xs font-mono-pro">
                                 <thead>
                                     <tr class="text-gray-500 border-b border-[#2b2f36] pb-2">
                                         <th class="pb-2">Actif</th>
-                                        <th class="pb-2">Solde Total</th>
-                                        <th class="pb-2">Valeur estimée (USDT)</th>
+                                        <th class="pb-2">Solde</th>
+                                        <th class="pb-2">Valeur estimée (<span data-cur-label>EUR</span>)</th>
+                                        <th class="pb-2">Part</th>
                                         <th class="pb-2 text-right">Action</th>
                                     </tr>
                                 </thead>
-                                <tbody id="wallet-assets-rows" class="divide-y divide-[#2b2f36]/60">
-                                    <!-- Rendered dynamically -->
-                                </tbody>
+                                <tbody id="wallet-assets-rows" class="divide-y divide-[#2b2f36]/60"></tbody>
                             </table>
                         </div>
                         <div id="wallet-assets-cards" class="wallet-assets-cards" aria-label="Détail des actifs du portefeuille"></div>
@@ -492,17 +424,16 @@
             </div>
         </div>
 
-        <!-- ========================================== -->
-        <!-- TAB 4: SIMULATED DATABASE INSPECTOR (DB)   -->
-        <!-- ========================================== -->
+        <!-- TAB: DATABASE (admin) -->
         <div id="tab-database" class="tab-content hidden space-y-4">
             <div class="bg-[#181a20] border border-[#2b2f36] rounded-lg p-5">
                 <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 pb-4 border-b border-[#2b2f36]">
                     <div>
                         <h2 class="text-lg font-bold text-white flex items-center">
-                            <i class="fa-solid fa-database text-purple-400 mr-2"></i>Inspecteur de Base de Données FinTech
+                            <i class="fa-solid fa-database text-purple-400 mr-2"></i>Inspecteur de base de données
+                            <span class="ml-3 text-[10px] font-normal text-emerald-400 border border-emerald-800 bg-emerald-950 rounded px-2 py-0.5">temps réel</span>
                         </h2>
-                        <p class="text-xs text-gray-400">Visualisez et manipulez les tables relationnelles du backend de la plateforme.</p>
+                        <p class="text-xs text-gray-400">Tables du backend, rafraîchies en direct pour l'administration.</p>
                     </div>
 
                     <div class="flex flex-wrap gap-2 text-xs">
@@ -510,12 +441,11 @@
                             <i class="fa-solid fa-download mr-1"></i>Exporter DB (JSON)
                         </button>
                         <button data-action="resetDbToDefault" class="px-3 py-1.5 bg-red-950/80 hover:bg-red-900 text-red-300 border border-red-800 rounded font-bold">
-                            <i class="fa-solid fa-rotate-left mr-1"></i>Réinitialiser DB
+                            <i class="fa-solid fa-rotate-left mr-1"></i>Réinitialiser portefeuilles
                         </button>
                     </div>
                 </div>
 
-                <!-- Table Tabs -->
                 <div class="horizontal-tab-strip flex space-x-2 my-4 border-b border-[#2b2f36] pb-2 text-xs">
                     <button data-action="switchDbTable" data-value="users" id="db-tab-users" class="px-3 py-1.5 rounded font-bold bg-amber-500 text-black">Table `users`</button>
                     <button data-action="switchDbTable" data-value="wallets" id="db-tab-wallets" class="px-3 py-1.5 rounded font-bold bg-[#0b0e11] text-gray-400 hover:text-white">Table `wallets`</button>
@@ -529,22 +459,18 @@
             </div>
         </div>
 
-        <!-- ========================================== -->
-        <!-- TAB 5: CYBER LAB & SECURITY AUDIT PANEL    -->
-        <!-- ========================================== -->
+        <!-- TAB: CYBER LAB (admin) -->
         <div id="tab-cyber-lab" class="tab-content hidden space-y-4">
-            <!-- Header Card -->
             <div class="cyber-lab-header bg-gradient-to-r from-purple-950/60 via-[#181a20] to-[#181a20] border border-purple-500/40 rounded-lg p-5">
                 <div class="flex justify-between items-center">
                     <div>
                         <h2 class="text-xl font-extrabold text-white flex items-center">
-                            <i class="fa-solid fa-shield-cat text-purple-400 mr-2"></i>Panneau de Simulation Cyber & Tests de Vulnérabilité
+                            <i class="fa-solid fa-shield-cat text-purple-400 mr-2"></i>Panneau de simulation cyber & tests de vulnérabilité
                         </h2>
                         <p class="text-xs text-gray-300 mt-1 max-w-3xl">
                             Ces commandes lancent des simulations pédagogiques sur des données fictives. Les protections de l'API (authentification, isolation des portefeuilles et jeton anti-CSRF) restent actives même si une simulation est activée.
                         </p>
                     </div>
-                    <!-- Master Safety Switch -->
                     <div class="flex items-center space-x-3 bg-[#0b0e11] p-2.5 rounded border border-purple-500/30">
                         <span class="text-xs font-bold text-gray-300">Simulations :</span>
                         <button id="master-mode-btn" data-action="toggleGlobalSecurityMode" class="px-3 py-1 rounded text-xs font-bold bg-emerald-600 text-white">
@@ -554,10 +480,9 @@
                 </div>
             </div>
 
-            <!-- Vulnerabilities Grid -->
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                
-                <!-- 1. IDOR -->
+
+                <!-- 1. IDOR (réservé aux admins) -->
                 <div class="bg-[#181a20] border border-[#2b2f36] rounded-lg p-4 space-y-2">
                     <div class="flex justify-between items-center">
                         <span class="font-bold text-white flex items-center">
@@ -566,15 +491,25 @@
                         <input type="checkbox" id="vuln-idor-toggle" data-change-action="toggleIndividualVuln" data-vuln="idor" class="w-4 h-4 accent-purple-500">
                     </div>
                     <p class="text-gray-400 text-[11px]">
-                        Simule une demande avec l'identifiant d'un autre client. L'API doit limiter chaque session à son propre portefeuille.
+                        Interroge la vraie politique d'accès de <code class="text-amber-400">/api/wallet/&lt;id&gt;</code> : un compte client peut-il lire le portefeuille d'un autre ? Test réservé à l'administration, aucune donnée n'est lue.
                     </p>
+                    <div class="grid grid-cols-2 gap-2">
+                        <label class="text-[10px] text-gray-400">ID du compte testeur
+                            <input type="number" min="1" id="idor-requester-id" value="2" class="mt-1 w-full bg-[#0b0e11] border border-[#2b2f36] rounded px-2 py-1 font-mono text-white">
+                        </label>
+                        <label class="text-[10px] text-gray-400">ID du portefeuille ciblé
+                            <input type="number" min="1" id="idor-target-id" value="1" class="mt-1 w-full bg-[#0b0e11] border border-[#2b2f36] rounded px-2 py-1 font-mono text-white">
+                        </label>
+                    </div>
+                    <button data-action="runIdorCheck" class="w-full bg-purple-800 hover:bg-purple-700 text-white rounded font-bold px-2 py-1.5">Lancer le test IDOR</button>
+                    <div id="idor-result" class="text-[11px] font-mono text-gray-400" aria-live="polite"></div>
                 </div>
 
                 <!-- 2. Stored XSS -->
                 <div class="bg-[#181a20] border border-[#2b2f36] rounded-lg p-4 space-y-2">
                     <div class="flex justify-between items-center">
                         <span class="font-bold text-white flex items-center">
-                            <i class="fa-solid fa-code text-red-400 mr-2"></i>2. Stored XSS (Notes de Transaction)
+                            <i class="fa-solid fa-code text-red-400 mr-2"></i>2. Stored XSS (notes de transaction)
                         </span>
                         <input type="checkbox" id="vuln-xss-toggle" data-change-action="toggleIndividualVuln" data-vuln="xss" class="w-4 h-4 accent-purple-500">
                     </div>
@@ -583,11 +518,11 @@
                     </p>
                 </div>
 
-                <!-- 3. SQL Injection Simulation -->
+                <!-- 3. SQL Injection -->
                 <div class="bg-[#181a20] border border-[#2b2f36] rounded-lg p-4 space-y-2">
                     <div class="flex justify-between items-center">
                         <span class="font-bold text-white flex items-center">
-                            <i class="fa-solid fa-terminal text-pro-green mr-2"></i>3. SQL Injection (Bypass Login)
+                            <i class="fa-solid fa-terminal text-pro-green mr-2"></i>3. SQL Injection (bypass login)
                         </span>
                         <input type="checkbox" id="vuln-sqli-toggle" data-change-action="toggleIndividualVuln" data-vuln="sqli" class="w-4 h-4 accent-purple-500">
                     </div>
@@ -596,11 +531,11 @@
                     </p>
                 </div>
 
-                <!-- 4. CSRF / No Anti-CSRF Token -->
+                <!-- 4. CSRF -->
                 <div class="bg-[#181a20] border border-[#2b2f36] rounded-lg p-4 space-y-2">
                     <div class="flex justify-between items-center">
                         <span class="font-bold text-white flex items-center">
-                            <i class="fa-solid fa-link-slash text-pro-blue mr-2"></i>4. Absence de Token Anti-CSRF
+                            <i class="fa-solid fa-link-slash text-pro-blue mr-2"></i>4. Absence de token anti-CSRF
                         </span>
                         <input type="checkbox" id="vuln-csrf-toggle" data-change-action="toggleIndividualVuln" data-vuln="csrf" class="w-4 h-4 accent-purple-500">
                     </div>
@@ -608,23 +543,19 @@
                         Tente une requête sans jeton anti-CSRF ; l'API doit la refuser.
                     </p>
                     <button data-action="triggerCsrfSimulation" class="px-2.5 py-1 bg-red-950 text-red-300 border border-red-800 rounded font-bold">
-                        Simuler Attaque CSRF Extérieure
+                        Simuler une attaque CSRF extérieure
                     </button>
                 </div>
-
             </div>
 
-            <!-- Terminal / SIEM Audit Console -->
             <div class="bg-[#181a20] border border-[#2b2f36] rounded-lg p-4 space-y-2">
                 <div class="flex justify-between items-center">
                     <h3 class="font-bold text-white text-xs flex items-center">
-                        <i class="fa-solid fa-square-poll-vertical text-purple-400 mr-2"></i>Console d'Audit SIEM & Security Event Log
+                        <i class="fa-solid fa-square-poll-vertical text-purple-400 mr-2"></i>Console d'audit SIEM & Security Event Log
                     </h3>
-                    <button data-action="clearAuditConsole" class="text-[11px] text-gray-400 hover:text-white">Effacer Console</button>
+                    <button data-action="clearAuditConsole" class="text-[11px] text-gray-400 hover:text-white">Effacer la console</button>
                 </div>
-                <div id="cyber-siem-terminal" class="bg-[#0b0e11] p-3 rounded border border-[#2b2f36] font-mono text-[11px] h-48 overflow-y-auto space-y-1">
-                    <!-- Dynamic logs -->
-                </div>
+                <div id="cyber-siem-terminal" class="bg-[#0b0e11] p-3 rounded border border-[#2b2f36] font-mono text-[11px] h-48 overflow-y-auto space-y-1"></div>
             </div>
         </div>
 
@@ -653,14 +584,14 @@
                     <input type="text" id="login-username" placeholder="Votre pseudo" autocomplete="username" required class="w-full bg-[#0b0e11] border border-[#2b2f36] rounded p-2 text-white focus:outline-none focus:border-amber-500">
                 </div>
                 <div>
-                    <label class="block text-gray-400 mb-1">Mot de Passe</label>
+                    <label class="block text-gray-400 mb-1">Mot de passe</label>
                     <input type="password" id="login-password" placeholder="••••••••" autocomplete="current-password" required class="w-full bg-[#0b0e11] border border-[#2b2f36] rounded p-2 text-white focus:outline-none focus:border-amber-500">
                 </div>
                 <div class="p-2.5 bg-purple-950/30 border border-purple-500/30 rounded text-[11px] text-purple-300">
                     Aucun compte ni mot de passe de démonstration n'est activé par défaut.
                 </div>
                 <button type="submit" class="w-full py-2.5 bg-amber-500 hover:bg-amber-400 text-black font-extrabold rounded transition">
-                    Se Connecter
+                    Se connecter
                 </button>
             </form>
 

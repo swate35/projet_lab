@@ -45,40 +45,11 @@ class FakeTradeConnection:
             return FakeCursor(
                 {
                     "assets_json": '{"eth": 1.0}',
-                    "balance_usdt": 1000.0,
+                    "balance_eur": 1000.0,
                 }
             )
         if query.startswith("UPDATE cryptos SET current_price"):
             self.current_price = params[0]
-        return FakeCursor()
-
-
-class FakeConversionConnection:
-    def __init__(self):
-        self.calls = []
-        self.wallet = {
-            "balance_usdt": 100.0,
-            "balance_eur": 10.0,
-            "balance_usd": 25.0,
-        }
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, _exc_type, _exc, _traceback):
-        return False
-
-    def execute(self, query, params=()):
-        query = query.strip()
-        self.calls.append((query, params))
-        if query.startswith("SELECT balance_usdt, balance_eur, balance_usd"):
-            return FakeCursor(dict(self.wallet))
-        if query.startswith("UPDATE wallets") and "SET balance_usdt" in query:
-            self.wallet.update(
-                balance_usdt=params[0],
-                balance_eur=params[1],
-                balance_usd=params[2],
-            )
         return FakeCursor()
 
 
@@ -154,8 +125,8 @@ class FakeRegistrationConnection:
         self.wallet = {
             "id": 22,
             "user_id": 11,
-            "balance_usdt": 10000.0,
-            "balance_eur": 0.0,
+            "balance_usdt": 0.0,
+            "balance_eur": 10000.0,
             "balance_usd": 0.0,
             "assets_json": json.dumps({asset: 0 for asset in server.ASSETS}),
             "pub_key": "SIM-DEMO-test",
@@ -219,6 +190,8 @@ class ServerTests(unittest.TestCase):
         server.app.config.update(TESTING=True)
         server.app.secret_key = "test-only-secret-key-not-for-deployments"
         self.client = server.app.test_client()
+        server.invalidate_market_cache()
+        server._mutation_hits.clear()
 
     def test_homepage_renders_jinja_asset_urls(self):
         response = self.client.get("/")
@@ -384,13 +357,13 @@ class ServerTests(unittest.TestCase):
     def test_trade_validation_rejects_unknown_pair(self):
         with self.assertRaises(ValueError):
             server.validate_trade(
-                {"pair": "BTC/USDT", "side": "BUY", "amount": 1, "price": 1}
+                {"pair": "BTC/EUR", "side": "BUY", "amount": 1, "price": 1}
             )
 
     def test_trade_validation_rejects_non_finite_amount(self):
         with self.assertRaises(ValueError):
             server.validate_trade(
-                {"pair": "ETH/USDT", "side": "BUY", "amount": float("inf"), "price": 1}
+                {"pair": "ETH/EUR", "side": "BUY", "amount": float("inf"), "price": 1}
             )
 
     def test_demo_trade_updates_fake_wallet_and_records_transaction(self):
@@ -400,7 +373,7 @@ class ServerTests(unittest.TestCase):
             server.execute_demo_trade(
                 connection,
                 user,
-                {"pair": "ETH/USDT", "side": "BUY", "amount": 2, "price": 0.01},
+                {"pair": "ETH/EUR", "side": "BUY", "amount": 2, "price": 0.01},
             )
 
         updates = [params for query, params in connection.calls if query.startswith("UPDATE wallets")]
@@ -425,71 +398,13 @@ class ServerTests(unittest.TestCase):
             server.execute_demo_trade(
                 connection,
                 user,
-                {"pair": "ETH/USDT", "side": "SELL", "amount": 0.5},
+                {"pair": "ETH/EUR", "side": "SELL", "amount": 0.5},
             )
 
         updates = [params for query, params in connection.calls if query.startswith("UPDATE wallets")]
         self.assertAlmostEqual(updates[0][0], 1004.995)  # 1000 + 5 - 0,1 % de frais
         self.assertEqual(json.loads(updates[0][1]), {"eth": 0.5})
         self.assertLess(connection.current_price, 10.0)
-
-    def test_demo_currency_conversion_uses_simulated_rates_and_updates_balances(self):
-        connection = FakeConversionConnection()
-        user = {"id": 7, "username": "demo", "role": "TRADER"}
-        details = server.execute_demo_conversion(
-            connection,
-            user,
-            {"from_currency": "USDT", "to_currency": "EUR", "amount": 25},
-        )
-
-        self.assertEqual(connection.wallet["balance_usdt"], 75.0)
-        self.assertEqual(connection.wallet["balance_eur"], 33.15)
-        self.assertEqual(connection.wallet["balance_usd"], 25.0)
-        self.assertIn("25.00 USDT en 23.15 EUR", details)
-        self.assertTrue(
-            any("DEMO_CURRENCY_CONVERTED" in params for _, params in connection.calls)
-        )
-
-    def test_demo_currency_conversion_rejects_insufficient_balance(self):
-        connection = FakeConversionConnection()
-        with self.assertRaisesRegex(ValueError, "Solde USDT insuffisant"):
-            server.execute_demo_conversion(
-                connection,
-                {"id": 7},
-                {"from_currency": "USDT", "to_currency": "EUR", "amount": 101},
-            )
-
-        self.assertFalse(any(query.startswith("UPDATE wallets") for query, _ in connection.calls))
-
-    def test_demo_currency_conversion_rejects_same_currency_and_fractional_cents(self):
-        for payload in (
-            {"from_currency": "EUR", "to_currency": "EUR", "amount": 1},
-            {"from_currency": "EUR", "to_currency": "USD", "amount": 1.001},
-        ):
-            with self.subTest(payload=payload):
-                with self.assertRaises(ValueError):
-                    server.execute_demo_conversion(FakeConversionConnection(), {"id": 7}, payload)
-
-    def test_demo_currency_conversion_api_requires_csrf_and_returns_updated_state(self):
-        user = {"id": 7, "username": "demo", "role": "TRADER"}
-        connection = FakeConversionConnection()
-        with self.client.session_transaction() as browser_session:
-            browser_session["csrf_token"] = "test-csrf-token"
-        with (
-            patch.object(server, "require_user", return_value=(user, None)),
-            patch.object(server, "connect", return_value=connection),
-            patch.object(server, "state_with_csrf", return_value={"wallets": []}),
-            patch.object(server, "log_siem_event"),
-        ):
-            response = self.client.post(
-                "/api/demo/convert",
-                json={"from_currency": "USDT", "to_currency": "EUR", "amount": 25},
-                headers={"X-CSRF-Token": "test-csrf-token"},
-            )
-
-        self.assertEqual(response.status_code, 200, response.get_json())
-        self.assertEqual(response.json, {"wallets": []})
-        self.assertEqual(connection.wallet["balance_eur"], 33.15)
 
     def test_market_tick_adds_a_shared_random_price_sample(self):
         connection = FakeTradeConnection(
@@ -530,12 +445,14 @@ class ServerTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 201, response.get_json())
         self.assertEqual(response.json["user"]["username"], "carol")
-        self.assertEqual(response.json["state"]["wallets"][0]["balance_usdt"], 10000.0)
-        self.assertEqual(response.json["state"]["wallets"][0]["balance_eur"], 0.0)
-        self.assertEqual(response.json["state"]["wallets"][0]["balance_usd"], 0.0)
-        self.assertEqual(response.json["state"]["fiat_rates"]["EUR"], 1.08)
+        wallet = response.json["state"]["wallets"][0]
+        self.assertEqual(wallet["balance_eur"], 10000.0)
+        self.assertNotIn("balance_usdt", wallet)
+        self.assertNotIn("balance_usd", wallet)
+        self.assertEqual(response.json["state"]["base_currency"], "EUR")
+        self.assertEqual(response.json["state"]["fiat_rates"]["EUR"], 1.0)
+        self.assertEqual(response.json["state"]["fiat_rates"]["USD"], 1.08)
         self.assertEqual(len(response.json["state"]["market"]["assets"]), len(server.ASSET_PRICES))
-        self.assertTrue(response.json["state"]["market"]["assets"][0]["history"])
         self.assertTrue(response.json["state"]["csrf_token"])
         self.assertNotIn("auth_version", response.json["user"])
         self.assertNotIn("auth_version", response.json["state"]["current_user"])
@@ -599,11 +516,11 @@ class ServerTests(unittest.TestCase):
 
     def test_trade_rejects_dust_amounts(self):
         with self.assertRaises(ValueError):
-            server.validate_trade({"pair": "ETH/USDT", "side": "BUY", "amount": 1e-12})
+            server.validate_trade({"pair": "ETH/EUR", "side": "BUY", "amount": 1e-12})
 
     def test_trade_note_control_characters_are_removed(self):
         *_, note = server.validate_trade(
-            {"pair": "ETH/USDT", "side": "BUY", "amount": 1, "note": "a\nb\x00c"}
+            {"pair": "ETH/EUR", "side": "BUY", "amount": 1, "note": "a\nb\x00c"}
         )
         self.assertEqual(note, "a b c")
 
@@ -645,6 +562,73 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(response.headers["Cross-Origin-Opener-Policy"], "same-origin")
         if server.app.config["SESSION_COOKIE_SECURE"]:
             self.assertIn("Strict-Transport-Security", response.headers)
+
+    def test_wallet_and_idor_policy(self):
+        trader = {"id": 5, "role": "TRADER"}
+        admin = {"id": 1, "role": "SUPERADMIN"}
+        self.assertTrue(server.can_read_wallet(trader, 5))
+        self.assertFalse(server.can_read_wallet(trader, 6))
+        self.assertTrue(server.can_read_wallet(admin, 6))
+
+    def test_idor_check_is_reserved_to_admins(self):
+        trader = {"id": 5, "username": "bob", "role": "TRADER"}
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = trader["id"]
+            browser_session["csrf_token"] = "test-csrf-token"
+        with patch.object(server, "get_user", return_value=trader), patch.object(
+            server, "log_siem_event"
+        ):
+            response = self.client.post(
+                "/api/admin/idor-check",
+                json={"requester_id": 5, "target_id": 6},
+                headers={"X-CSRF-Token": "test-csrf-token"},
+            )
+        self.assertEqual(response.status_code, 403)
+
+    def test_wallet_endpoint_blocks_other_users(self):
+        trader = {"id": 5, "username": "bob", "role": "TRADER"}
+        with patch.object(server, "require_user", return_value=(trader, None)), patch.object(
+            server, "log_siem_event"
+        ), patch.object(server, "record_audit"):
+            response = self.client.get("/api/wallet/6")
+        self.assertEqual(response.status_code, 403)
+
+    def test_realtime_endpoints_require_authentication(self):
+        for path in ("/api/stream", "/api/market", "/api/market/candles?symbol=ETH&tf=1m"):
+            with patch.object(server, "log_siem_event"):
+                self.assertEqual(self.client.get(path).status_code, 401, path)
+
+    def test_candles_reject_unknown_symbol_or_timeframe(self):
+        user = {"id": 5, "username": "bob", "role": "TRADER"}
+        with patch.object(server, "require_user", return_value=(user, None)):
+            self.assertEqual(self.client.get("/api/market/candles?symbol=BTC&tf=1m").status_code, 400)
+            self.assertEqual(self.client.get("/api/market/candles?symbol=ETH&tf=9d").status_code, 400)
+
+    def test_stream_limit_per_user(self):
+        server._stream_counts.clear()
+        for _ in range(server.STREAM_MAX_PER_USER):
+            self.assertTrue(server.acquire_stream(42))
+        self.assertFalse(server.acquire_stream(42))
+        server.release_stream(42)
+        self.assertTrue(server.acquire_stream(42))
+        server._stream_counts.clear()
+
+    def test_sse_message_format(self):
+        message = server.sse_message("market", {"a": 1})
+        self.assertEqual(message, 'event: market\ndata: {"a":1}\n\n')
+
+    def test_trade_pairs_are_quoted_in_euro(self):
+        pair, asset, *_ = server.validate_trade({"pair": "eth/eur", "side": "BUY", "amount": 1})
+        self.assertEqual((pair, asset), ("ETH/EUR", "eth"))
+        with self.assertRaises(ValueError):
+            server.validate_trade({"pair": "ETH/USDT", "side": "BUY", "amount": 1})
+
+    def test_euro_migration_folds_legacy_balances_once(self):
+        connection = FakeMigrationConnection()
+        server.migrate_wallets_to_eur(connection)
+        queries = [query for query, _ in connection.calls]
+        self.assertTrue(any("balance_eur = balance_eur + balance_usdt + balance_usd" in q for q in queries))
+        self.assertTrue(any(q.startswith("INSERT INTO app_migrations") for q in queries))
 
 
 if __name__ == "__main__":
