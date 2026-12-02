@@ -272,3 +272,14 @@
     .flash-up, .flash-down, .live-dot { animation: none !important; }
     .ob-row::before { transition: none; }
 }
+
+/* ===== Bandeau défilant (v4.1) ===== */
+.ticker-strip { overflow: hidden; padding: 0.3rem 0; }
+.ticker-track { display: flex; width: max-content; animation: ticker-scroll 70s linear infinite; will-change: transform; }
+.ticker-group { display: flex; flex: 0 0 auto; gap: 0.25rem; padding-right: 0.25rem; }
+.ticker-strip:hover .ticker-track, .ticker-strip:focus-within .ticker-track { animation-play-state: paused; }
+@keyframes ticker-scroll { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+@media (prefers-reduced-motion: reduce) {
+    .ticker-strip { overflow-x: auto; }
+    .ticker-track { animation: none; }
+}

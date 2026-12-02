@@ -630,6 +630,89 @@ class ServerTests(unittest.TestCase):
         self.assertTrue(any("balance_eur = balance_eur + balance_usdt + balance_usd" in q for q in queries))
         self.assertTrue(any(q.startswith("INSERT INTO app_migrations") for q in queries))
 
+    def test_lab_vm_can_serve_plain_http_by_ip_only_when_explicitly_allowed(self):
+        env = {"FLASK_SECRET_KEY": "a" * 64, "HOST": "0.0.0.0", "COOKIE_SECURE": "0"}
+        insecure_config = {**server.app.config, "SESSION_COOKIE_SECURE": False}
+        with patch.dict("os.environ", env), patch.object(server, "APP_ENV", "production"), patch.object(
+            server.app, "config", insecure_config
+        ):
+            with patch.object(server, "INSECURE_LAB_HTTP", False):
+                with self.assertRaisesRegex(RuntimeError, "ALLOW_INSECURE_HTTP"):
+                    server.validate_configuration()
+            with patch.object(server, "INSECURE_LAB_HTTP", True):
+                server.validate_configuration()
+
+    def test_fees_are_proportional_to_the_amount(self):
+        user = {"id": 7, "username": "demo", "role": "TRADER"}
+        fees = []
+        for amount in (0.1, 0.4):
+            connection = FakeTradeConnection()
+            with patch.object(server, "log_siem_event"):
+                server.execute_demo_trade(
+                    connection, user, {"pair": "ETH/EUR", "side": "BUY", "amount": amount}
+                )
+            transaction = next(
+                params for query, params in connection.calls
+                if query.startswith("INSERT INTO transactions")
+            )
+            total, fee = transaction[5], transaction[7]
+            self.assertAlmostEqual(fee, total * server.TRADE_FEE_RATE)
+            fees.append(fee)
+        self.assertAlmostEqual(fees[1] / fees[0], 4.0)
+
+    def test_backfill_builds_a_week_of_history_when_it_is_missing(self):
+        class Cursor:
+            def __init__(self):
+                self.batches = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+            def executemany(self, query, rows):
+                self.batches.append((query, list(rows)))
+
+        class Connection:
+            def __init__(self):
+                self.cursor_obj = Cursor()
+                self.first = datetime.now(timezone.utc)
+
+            def execute(self, query, params=()):
+                query = query.strip()
+                if query.startswith("SELECT symbol FROM cryptos"):
+                    return FakeCursor(rows=[{"symbol": "ETH"}])
+                if "COUNT(*) AS n" in query:
+                    return FakeCursor({"n": 1, "first": self.first})
+                if query.startswith("SELECT price FROM market_price_history"):
+                    return FakeCursor({"price": 3500.0})
+                raise AssertionError(query)
+
+            def cursor(self):
+                return self.cursor_obj
+
+        connection = Connection()
+        server.backfill_market_history(connection)
+        (_query, rows), = connection.cursor_obj.batches
+        self.assertGreater(len(rows), 10_000)
+        prices = [price for _symbol, price, _moment in rows]
+        self.assertTrue(all(2100 <= price <= 5600 for price in prices))
+        oldest = min(moment for _symbol, _price, moment in rows)
+        self.assertGreater((connection.first - oldest).days, 5)
+
+    def test_backfill_skips_assets_that_already_have_history(self):
+        class Connection:
+            def execute(self, query, params=()):
+                if query.strip().startswith("SELECT symbol FROM cryptos"):
+                    return FakeCursor(rows=[{"symbol": "ETH"}])
+                return FakeCursor({"n": 5000, "first": datetime.now(timezone.utc)})
+
+            def cursor(self):
+                raise AssertionError("aucune insertion attendue")
+
+        server.backfill_market_history(Connection())
+
 
 if __name__ == "__main__":
     unittest.main()

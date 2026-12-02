@@ -205,6 +205,7 @@
                     <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#2b2f36] text-xs">
                         <div class="flex items-center space-x-3">
                             <span class="font-bold text-white text-sm" id="chart-title">ETH/EUR</span>
+                            <span id="chart-ohlc" class="font-mono-pro text-[11px] hidden lg:inline"></span>
                             <div class="flex bg-[#0b0e11] p-0.5 rounded border border-[#2b2f36]" id="timeframe-group">
                                 <button data-action="setTimeframe" data-value="1m" class="tf-btn text-[11px] px-2 py-1 rounded bg-amber-500 text-black font-bold">1m</button>
                                 <button data-action="setTimeframe" data-value="5m" class="tf-btn text-[11px] px-2 py-1 rounded text-gray-400 hover:text-white">5m</button>
@@ -283,7 +284,7 @@
                                 <span id="summary-price" class="text-gray-200">0,00 €</span>
                             </div>
                             <div class="flex justify-between text-gray-400">
-                                <span>Frais (0,1 %)</span>
+                                <span>Frais (0,1 % du montant)</span>
                                 <span id="summary-fee" class="text-gray-200">0,00 €</span>
                             </div>
                             <div class="flex justify-between font-bold border-t border-[#2b2f36] pt-1">
@@ -572,6 +573,11 @@
                 <h3 class="text-lg font-bold text-white">Bienvenue sur ApexPro</h3>
                 <p class="text-xs text-gray-400">Plateforme de cryptomonnaie fictive pour le laboratoire cyber.</p>
             </div>
+            <ul class="grid grid-cols-3 gap-2 text-center text-[10px] text-gray-400">
+                <li class="rounded bg-[#0b0e11] border border-[#2b2f36] p-2"><i class="fa-solid fa-wallet text-amber-400 block text-base mb-1"></i>10 000 € fictifs offerts</li>
+                <li class="rounded bg-[#0b0e11] border border-[#2b2f36] p-2"><i class="fa-solid fa-chart-line text-amber-400 block text-base mb-1"></i>10 cryptos, cours en direct</li>
+                <li class="rounded bg-[#0b0e11] border border-[#2b2f36] p-2"><i class="fa-solid fa-clock-rotate-left text-amber-400 block text-base mb-1"></i>Historique de vos ordres</li>
+            </ul>
 
             <div class="grid grid-cols-2 gap-2 text-xs">
                 <button type="button" data-action="showAuthForm" data-value="login" id="auth-login-tab" class="rounded bg-amber-500 py-2 font-bold text-black">Connexion</button>

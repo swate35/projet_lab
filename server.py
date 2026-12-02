@@ -54,11 +54,15 @@ BASE_CURRENCY = "EUR"
 # servent uniquement à l'affichage choisi par l'utilisateur (taux simulés).
 DISPLAY_RATES = {"EUR": 1.0, "USD": 1.08, "USDT": 1.08}
 CANDLE_TIMEFRAMES = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600}
-CANDLE_LIMIT = 120
-STREAM_TICK_SECONDS = 1.0
+CANDLE_LIMIT = 150
+STREAM_TICK_SECONDS = 0.5
 STREAM_MAX_PER_USER = 4
 MARKET_CACHE_SECONDS = 0.8
 DAILY_STATS_CACHE_SECONDS = 30
+HISTORY_FULL_RES_HOURS = 6
+HISTORY_RETENTION_DAYS = 7
+BACKFILL_MIN_ROWS = 1500
+INSECURE_LAB_HTTP = os.environ.get("ALLOW_INSECURE_HTTP", "0") == "1"
 EUR_MIGRATION = "fold-fiat-balances-into-eur-v1"
 PASSWORD_ITERATIONS = 600_000
 LEGACY_PASSWORD_ITERATIONS = 260_000
@@ -81,7 +85,7 @@ COMMON_PASSWORDS = frozenset(
     }
 )
 SESSION_TTL = 60 * 60
-MARKET_TICK_INTERVAL_SECONDS = 2
+MARKET_TICK_INTERVAL_SECONDS = 1
 DEMO_ACCOUNTS_MIGRATION = "remove-known-demo-credentials-v1"
 APP_ENV = os.environ.get("APP_ENV", "production").lower()
 
@@ -197,9 +201,11 @@ if TRUSTED_PROXY_COUNT > 0:
     )
 app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 app.permanent_session_lifetime = timedelta(seconds=SESSION_TTL)
+# Hors développement, les cookies sont Secure (HTTPS). Une VM de laboratoire jointe
+# par adresse IP en HTTP clair doit l'accepter explicitement avec ALLOW_INSECURE_HTTP=1.
 cookie_secure = (
     os.environ.get("COOKIE_SECURE", "0") == "1"
-    if APP_ENV == "development"
+    if APP_ENV == "development" or INSECURE_LAB_HTTP
     else True
 )
 app.config.update(
@@ -307,6 +313,7 @@ def initialize_database():
                 price DOUBLE PRECISION NOT NULL CHECK (price >= 0),
                 total DOUBLE PRECISION NOT NULL CHECK (total >= 0),
                 note VARCHAR(500) NOT NULL DEFAULT '',
+                fee DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (fee >= 0),
                 timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
             """,
@@ -350,6 +357,7 @@ def initialize_database():
             CREATE INDEX IF NOT EXISTS auth_attempts_time_idx
                 ON auth_attempts (attempted_at)
             """,
+            "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS fee DOUBLE PRECISION NOT NULL DEFAULT 0",
             """
             CREATE INDEX IF NOT EXISTS transactions_user_idx
                 ON transactions (user_id, id DESC)
@@ -391,8 +399,50 @@ def initialize_database():
             )
             """
         )
+        backfill_market_history(connection)
         migrate_demo_accounts(connection)
         migrate_wallets_to_eur(connection)
+
+
+def backfill_market_history(connection):
+    """Historique fictif réaliste pour que les bougies (1m à 1h) soient lisibles dès le
+    premier lancement : marche aléatoire à régimes, calculée en remontant le temps depuis
+    le premier cours connu. Ne s'applique que si l'historique d'un actif est maigre."""
+    now = datetime.now(timezone.utc)
+    for (symbol,) in [(row["symbol"],) for row in connection.execute("SELECT symbol FROM cryptos").fetchall()]:
+        stats = connection.execute(
+            "SELECT COUNT(*) AS n, MIN(recorded_at) AS first FROM market_price_history WHERE symbol = %s",
+            (symbol,),
+        ).fetchone()
+        if stats["n"] >= BACKFILL_MIN_ROWS or stats["first"] is None:
+            continue
+        first_price = connection.execute(
+            "SELECT price FROM market_price_history WHERE symbol = %s ORDER BY recorded_at, id LIMIT 1",
+            (symbol,),
+        ).fetchone()["price"]
+        rows = []
+        moment = stats["first"]
+        horizon = now - timedelta(days=HISTORY_RETENTION_DAYS)
+        price = first_price
+        drift = 0.0
+        step_index = 0
+        while True:
+            age_hours = (now - moment).total_seconds() / 3600
+            step = 10 if age_hours < HISTORY_FULL_RES_HOURS else 60
+            moment -= timedelta(seconds=step)
+            if moment < horizon:
+                break
+            if step_index % 400 == 0:
+                drift = random.uniform(-0.00006, 0.00006) * (step / 10)
+            step_index += 1
+            change = random.gauss(drift, 0.0009 * (step / 10) ** 0.5)
+            price = min(max(price / (1 + change), first_price * 0.6), first_price * 1.6)
+            rows.append((symbol, price, moment))
+        with connection.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO market_price_history (symbol, price, recorded_at) VALUES (%s, %s, %s)",
+                rows,
+            )
 
 
 def migrate_wallets_to_eur(connection):
@@ -894,7 +944,7 @@ def invalidate_market_cache():
 
 def read_candles(connection, symbol, timeframe):
     seconds = CANDLE_TIMEFRAMES[timeframe]
-    lookback = min(24 * 3600, seconds * CANDLE_LIMIT)
+    lookback = min(HISTORY_RETENTION_DAYS * 24 * 3600, seconds * CANDLE_LIMIT)
     rows = connection.execute(
         """
         SELECT FLOOR(EXTRACT(EPOCH FROM recorded_at) / %s)::BIGINT AS bucket,
@@ -944,9 +994,9 @@ def advance_market(connection):
         "SELECT symbol, current_price FROM cryptos ORDER BY symbol FOR UPDATE"
     ).fetchall()
     for row in crypto_rows:
-        change = random.uniform(-0.001, 0.001)
-        if random.random() < 0.01:
-            change += random.choice((-1, 1)) * random.uniform(0.004, 0.015)
+        change = random.uniform(-0.0006, 0.0006)
+        if random.random() < 0.002:
+            change += random.choice((-1, 1)) * random.uniform(0.002, 0.006)
         price = max(0.000001, row["current_price"] * (1 + change))
         connection.execute(
             "UPDATE cryptos SET current_price = %s WHERE symbol = %s",
@@ -962,12 +1012,22 @@ def advance_market(connection):
         (now,),
     )
     if (now - market_state["last_pruned_at"]).total_seconds() >= 3600:
+        # Au-delà de 6 h on ne garde qu'un point par minute, au-delà de 7 jours rien.
         connection.execute(
             """
             DELETE FROM market_price_history
-            WHERE recorded_at < %s - INTERVAL '24 hours'
+            WHERE recorded_at < %s - make_interval(hours => %s)
+              AND id NOT IN (
+                  SELECT MAX(id) FROM market_price_history
+                  WHERE recorded_at < %s - make_interval(hours => %s)
+                  GROUP BY symbol, FLOOR(EXTRACT(EPOCH FROM recorded_at) / 60)
+              )
             """,
-            (now,),
+            (now, HISTORY_FULL_RES_HOURS, now, HISTORY_FULL_RES_HOURS),
+        )
+        connection.execute(
+            "DELETE FROM market_price_history WHERE recorded_at < %s - make_interval(days => %s)",
+            (now, HISTORY_RETENTION_DAYS),
         )
         connection.execute(
             "UPDATE market_state SET last_pruned_at = %s WHERE id = 1",
@@ -1047,10 +1107,10 @@ def execute_demo_trade(connection, user, order):
     )
     connection.execute(
         """
-        INSERT INTO transactions (user_id, pair, side, amount, price, total, note)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO transactions (user_id, pair, side, amount, price, total, note, fee)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         """,
-        (user["id"], pair, side, amount, price, total, note),
+        (user["id"], pair, side, amount, price, total, note, fee),
     )
     # Impact plafonné sous les frais aller-retour (2 x 0,1 %) : l'achat/revente en
     # boucle ne peut plus fabriquer de solde.
@@ -1643,13 +1703,19 @@ def validate_configuration():
             "FLASK_SECRET_KEY doit être défini avec une valeur aléatoire d'au moins 32 caractères."
         )
     host = os.environ.get("HOST", "127.0.0.1")
-    if APP_ENV != "development" and not app.config["SESSION_COOKIE_SECURE"]:
+    if APP_ENV != "development" and not INSECURE_LAB_HTTP and not app.config["SESSION_COOKIE_SECURE"]:
         raise RuntimeError(
-            "Les cookies Secure sont obligatoires hors du mode de développement local."
+            "Les cookies Secure sont obligatoires hors du mode de développement local "
+            "(sauf VM de laboratoire privée : ALLOW_INSECURE_HTTP=1)."
         )
-    if host not in ("127.0.0.1", "localhost", "::1") and not app.config["SESSION_COOKIE_SECURE"]:
+    if (
+        host not in ("127.0.0.1", "localhost", "::1")
+        and not INSECURE_LAB_HTTP
+        and not app.config["SESSION_COOKIE_SECURE"]
+    ):
         raise RuntimeError(
-            "COOKIE_SECURE=1 est obligatoire pour exposer le site; configure HTTPS sur la VM."
+            "COOKIE_SECURE=1 est obligatoire pour exposer le site; configure HTTPS sur la VM "
+            "ou, pour une VM de laboratoire privée en HTTP, définis ALLOW_INSECURE_HTTP=1."
         )
 
 

@@ -4,7 +4,7 @@
 const UP_COLOR = '#0ecb81';
 const DOWN_COLOR = '#f6465d';
 const FEE_RATE = 0.001;
-const CANDLE_MAX = 120;
+const CANDLE_MAX = 150;
 const CURRENCIES = {
     EUR: { code: 'EUR', symbol: '€' },
     USD: { code: 'USD', symbol: '$' },
@@ -426,24 +426,27 @@ function applyMarketSnapshot(snapshot) {
 
 function renderTicker(directions = new Map()) {
     const strip = document.getElementById('ticker-strip');
-    if (strip.children.length !== cryptos.length) {
-        strip.innerHTML = cryptos.map(crypto => `
-            <button type="button" class="ticker-chip" data-action="selectPair" data-value="${crypto.id}" data-id="${crypto.id}">
+    if (!strip.querySelector('.ticker-track')) {
+        const chips = cryptos.map(crypto => `
+            <button type="button" class="ticker-chip" data-action="selectPair" data-value="${crypto.id}" data-id="${crypto.id}" tabindex="-1">
                 <span class="ticker-sym">${escapeHtml(crypto.id)}</span>
                 <span class="ticker-price font-mono-pro"></span>
                 <span class="ticker-change font-mono-pro"></span>
             </button>`).join('');
+        // Deux groupes identiques : l'animation CSS défile de -50 % puis reboucle sans à-coup.
+        const group = `<div class="ticker-group">${chips}${chips}</div>`;
+        strip.innerHTML = `<div class="ticker-track">${group}${group.replace('class="ticker-group"', 'class="ticker-group" aria-hidden="true"')}</div>`;
     }
     cryptos.forEach(crypto => {
-        const chip = strip.querySelector(`[data-id="${crypto.id}"]`);
-        if (!chip) return;
-        const priceEl = chip.querySelector('.ticker-price');
-        const changeEl = chip.querySelector('.ticker-change');
-        priceEl.innerText = fmtPrice(crypto.price);
-        changeEl.innerText = fmtPct(crypto.change24h);
-        changeEl.className = `ticker-change font-mono-pro ${crypto.change24h >= 0 ? 'text-pro-green' : 'text-pro-red'}`;
-        chip.classList.toggle('is-active', crypto.id === selectedPairId);
-        flash(priceEl, directions.get(crypto.id));
+        strip.querySelectorAll(`[data-id="${crypto.id}"]`).forEach(chip => {
+            const priceEl = chip.querySelector('.ticker-price');
+            const changeEl = chip.querySelector('.ticker-change');
+            priceEl.innerText = fmtPrice(crypto.price);
+            changeEl.innerText = fmtPct(crypto.change24h);
+            changeEl.className = `ticker-change font-mono-pro ${crypto.change24h >= 0 ? 'text-pro-green' : 'text-pro-red'}`;
+            chip.classList.toggle('is-active', crypto.id === selectedPairId);
+            flash(priceEl, directions.get(crypto.id));
+        });
     });
 }
 
@@ -582,6 +585,56 @@ function updateLiveCandle(crypto, refresh = true) {
     if (refresh) refreshChartData();
 }
 
+function updateChartInfo() {
+    const info = document.getElementById('chart-ohlc');
+    const last = candles[candles.length - 1];
+    if (!info) return;
+    if (!last) {
+        info.innerText = '';
+        return;
+    }
+    const digits = priceDigits(last.c * currencyRate());
+    const f = value => fmtNumber(value * currencyRate(), digits);
+    const change = last.c - last.o;
+    const pct = last.o ? change / last.o * 100 : 0;
+    const colorClass = change >= 0 ? 'text-pro-green' : 'text-pro-red';
+    info.className = `font-mono-pro text-[11px] ${colorClass}`;
+    info.innerText = `O ${f(last.o)}  H ${f(last.h)}  B ${f(last.l)}  C ${f(last.c)}  ${change >= 0 ? '+' : '−'}${fmtNumber(Math.abs(change) * currencyRate(), digits)} (${fmtPct(pct)})`;
+}
+
+// Ligne pointillée et étiquette du dernier prix, comme sur Binance / TradingView.
+const lastPricePlugin = {
+    id: 'lastPrice',
+    afterDatasetsDraw(chart) {
+        const last = candles[candles.length - 1];
+        const yScale = chart.scales.y;
+        if (!last || !yScale) return;
+        const rate = currencyRate();
+        const y = yScale.getPixelForValue(last.c * rate);
+        const { ctx, chartArea } = chart;
+        if (y < chartArea.top || y > chartArea.bottom) return;
+        const color = last.c >= last.o ? UP_COLOR : DOWN_COLOR;
+        const text = fmtNumber(last.c * rate, priceDigits(last.c * rate));
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(chartArea.left, y);
+        ctx.lineTo(chartArea.right, y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.font = '11px ui-monospace, SFMono-Regular, monospace';
+        const width = ctx.measureText(text).width + 12;
+        ctx.fillStyle = color;
+        ctx.fillRect(chartArea.right, y - 9, width, 18);
+        ctx.fillStyle = '#0b0e11';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, chartArea.right + 6, y);
+        ctx.restore();
+    }
+};
+
 function candleLabel(timestamp) {
     const date = new Date(timestamp);
     const time = date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
@@ -614,8 +667,7 @@ function chartDatasets() {
             data: candles.map(candle => [candle.l * rate, candle.h * rate]),
             backgroundColor: colors,
             borderWidth: 0,
-            barPercentage: 0.1,
-            categoryPercentage: 1,
+            barThickness: 1,
             grouped: false,
             order: 2
         },
@@ -629,7 +681,7 @@ function chartDatasets() {
             }),
             backgroundColor: colors,
             borderWidth: 0,
-            barPercentage: 0.75,
+            barPercentage: 0.7,
             categoryPercentage: 1,
             grouped: false,
             order: 1
@@ -652,13 +704,16 @@ function buildChart() {
     empty.classList.toggle('hidden', candles.length > 0);
     const rate = currencyRate();
     tradingChartStyle = chartStyle;
+    updateChartInfo();
     tradingChart = new Chart(canvas.getContext('2d'), {
         type: chartStyle === 'line' ? 'line' : 'bar',
+        plugins: [lastPricePlugin],
         data: { labels: candles.map(candle => candleLabel(candle.t)), datasets: chartDatasets() },
         options: {
             responsive: true,
             maintainAspectRatio: false,
             animation: false,
+            layout: { padding: { right: 4 } },
             interaction: { mode: 'index', intersect: false },
             plugins: {
                 legend: { display: false },
@@ -677,14 +732,14 @@ function buildChart() {
             },
             scales: {
                 x: {
-                    grid: { color: '#1f2329' },
-                    ticks: { color: '#848e9c', maxTicksLimit: window.innerWidth < 640 ? 4 : 8, maxRotation: 0 }
+                    grid: { color: '#1b1f26' },
+                    ticks: { color: '#848e9c', maxTicksLimit: window.innerWidth < 640 ? 4 : 9, maxRotation: 0 }
                 },
                 y: {
                     position: 'right',
                     beginAtZero: false,
-                    grace: '4%',
-                    grid: { color: '#1f2329' },
+                    grace: '6%',
+                    grid: { color: '#1b1f26' },
                     ticks: {
                         color: '#848e9c',
                         maxTicksLimit: 7,
@@ -699,6 +754,7 @@ function buildChart() {
 function refreshChartData() {
     if (!tradingChart) return;
     updateChartEmptyState();
+    updateChartInfo();
     tradingChart.data.labels = candles.map(candle => candleLabel(candle.t));
     tradingChart.data.datasets = chartDatasets();
     tradingChart.update('none');
@@ -910,6 +966,12 @@ function syncPercentRange() {
     range.value = max > 0 ? String(Math.min(100, Math.round(amount / max * 100))) : '0';
 }
 
+function feeDigits(feeEur) {
+    const value = Math.abs(toDisplay(feeEur));
+    if (value === 0 || value >= 1) return 2;
+    return value >= 0.01 ? 3 : 6;
+}
+
 function calculateOrderSummary() {
     const crypto = selectedCrypto();
     const wallet = ownWallet();
@@ -919,7 +981,7 @@ function calculateOrderSummary() {
     const fee = total * FEE_RATE;
 
     document.getElementById('summary-price').innerText = fmtPrice(crypto.price);
-    document.getElementById('summary-fee').innerText = fmtMoney(fee, fee > 0 && Math.abs(toDisplay(fee)) < 0.01 ? 4 : 2);
+    document.getElementById('summary-fee').innerText = fmtMoney(fee, feeDigits(fee));
     document.getElementById('summary-total-label').innerText = currentTradeSide === 'BUY' ? 'Total à payer' : 'Total à recevoir';
     document.getElementById('summary-total').innerText = fmtMoney(currentTradeSide === 'BUY' ? total + fee : total - fee);
 
@@ -979,7 +1041,7 @@ function orderRowHtml(t) {
             </div>
             <div class="text-right">
                 <div class="text-gray-200 font-bold">${escapeHtml(fmtNumber(Number(t.amount), 4))} @ ${escapeHtml(fmtPrice(t.price))}</div>
-                <div class="text-[10px] text-gray-400">${escapeHtml(fmtMoney(t.total))}</div>
+                <div class="text-[10px] text-gray-400">${escapeHtml(fmtMoney(t.total))} · frais ${escapeHtml(fmtMoney(t.fee || 0, feeDigits(t.fee || 0)))}</div>
             </div>
         </div>`;
 }

@@ -2,13 +2,13 @@
 
 Laboratoire pédagogique de cryptomonnaie fictive. Le serveur utilise Flask et PostgreSQL, et l'interface HTML/CSS/JavaScript est servie comme template Jinja. Soldes, transactions et adresses sont simulés : aucun fonds ni portefeuille blockchain réel n'est connecté.
 
-Les cours sont fictifs et partagés par tous les comptes : ils sont stockés en base et vus à l'identique par tous les clients. Les achats font légèrement monter le cours de l'actif et les ventes le font baisser; une variation aléatoire toutes les 2 secondes, avec de rares mouvements plus marqués, simule les imprévus du marché. Les transactions sont valorisées avec le cours lu côté serveur, pas avec un prix fourni par le navigateur.
+Les cours sont fictifs et partagés par tous les comptes : ils sont stockés en base et vus à l'identique par tous les clients. Les achats font légèrement monter le cours de l'actif et les ventes le font baisser; une variation aléatoire chaque seconde, avec de rares mouvements plus marqués, simule les imprévus du marché. Les transactions sont valorisées avec le cours lu côté serveur, pas avec un prix fourni par le navigateur.
 
 Les soldes et le trading sont en EUR (paires `ETH/EUR`, etc.). Le sélecteur de devise en haut de page (EUR, USD, USDT) ne change que l'affichage, avec des taux simulés (1 EUR = 1,08 USD = 1,08 USDT) : il n'y a plus de convertisseur. Les anciens soldes USDT/USD sont reportés sur le solde EUR au premier lancement.
 
 ## Temps réel
 
-Le navigateur ouvre un flux Server-Sent Events (`/api/stream`) : cours, dernières transactions de tous les clients, portefeuille et ordres du compte (et inspecteur de base pour l'admin) sont poussés dès qu'ils changent, environ chaque seconde. Les bougies du graphique (1m, 5m, 15m, 1h) sont calculées par le serveur depuis l'historique de cours partagé (`/api/market/candles`). Si le flux se coupe, l'interface bascule sur un sondage `/api/market` toutes les 3 secondes et se reconnecte seule. Le carnet d'ordres est une profondeur simulée autour du cours, pas un vrai carnet.
+Le navigateur ouvre un flux Server-Sent Events (`/api/stream`) : cours, dernières transactions de tous les clients, portefeuille et ordres du compte (et inspecteur de base pour l'admin) sont poussés dès qu'ils changent, deux fois par seconde au plus. Les bougies du graphique (1m, 5m, 15m, 1h) sont calculées par le serveur depuis l'historique de cours partagé (`/api/market/candles`). Si le flux se coupe, l'interface bascule sur un sondage `/api/market` toutes les 3 secondes et se reconnecte seule. Le carnet d'ordres est une profondeur simulée autour du cours, pas un vrai carnet.
 
 ## Lancement local
 
@@ -71,13 +71,36 @@ gunicorn -k gthread -w 2 --threads 16 -b 127.0.0.1:8000 wsgi:app
 
 Place-la derrière un reverse proxy HTTPS (nginx, Caddy) qui envoie `X-Forwarded-For` et `X-Forwarded-Proto`, et définis `TRUSTED_PROXY_COUNT=1`. Sans cela, tous les clients partagent l'IP du proxy et les quotas de connexion deviennent globaux. Le flux temps réel garde une connexion ouverte par onglet : utilise des workers `gthread` comme ci-dessus et désactive la mise en tampon du proxy pour `/api/stream` (`proxy_buffering off;` avec nginx; l'application envoie déjà `X-Accel-Buffering: no`). Ne définis jamais `TRUSTED_PROXY_COUNT` si l'application est directement exposée : les en-têtes `X-Forwarded-*` seraient falsifiables.
 
+### VM de laboratoire accessible par adresse IP (HTTP)
+
+Les consignes demandent un site joignable par l'adresse IP de la VM, sans nom de domaine ni certificat. Le site refuse par défaut les cookies non sécurisés : il faut donc accepter explicitement le HTTP clair, uniquement sur le réseau privé de la VM. Dans le `.env` de la VM :
+
+```dotenv
+APP_ENV=production
+ALLOW_INSECURE_HTTP=1
+COOKIE_SECURE=0
+HOST=0.0.0.0
+PORT=8000
+DATABASE_URL=postgresql://apex_user:mot_de_passe@127.0.0.1:5432/apexcrypto
+FLASK_SECRET_KEY=une_cle_aleatoire_de_64_caracteres
+```
+
+Puis, depuis le dossier du projet (le pare-feu de la VM doit autoriser le port 8000 pour le réseau du labo) :
+
+```bash
+python server.py create-admin
+gunicorn -k gthread -w 2 --threads 16 -b 0.0.0.0:8000 wsgi:app
+```
+
+Le site est alors disponible sur `http://ADRESSE_IP_DE_LA_VM:8000`. Les cookies de session restent `HttpOnly` et `SameSite=Strict`, mais circulent en clair : à ne faire que sur le réseau isolé du laboratoire. Chart.js et Font Awesome sont chargés depuis des CDN : les navigateurs qui consultent le site doivent avoir accès à Internet, sinon le graphique et les icônes ne s'affichent pas.
+
 ## Périmètre sécurité
 
 - Les mots de passe sont stockés sous forme de dérivés PBKDF2-SHA256 salés (600 000 itérations, compteur stocké dans le hash; les anciens hashs à 260 000 itérations sont migrés au prochain login). Les mots de passe prévisibles sont refusés.
 - Les quotas de connexion sont calculés par couple (pseudo, IP) pour qu'un tiers ne puisse pas verrouiller le compte d'un autre; un seuil plus haut couvre la force brute distribuée. Les requêtes authentifiées modifiant l'état sont limitées à 60 par minute et par utilisateur (compteur par processus).
 - La déconnexion révoque toutes les sessions du compte (`auth_version`), donc un cookie volé devient inutilisable.
 - Le journal `audit_logs` n'est jamais effacé par la réinitialisation; `/api/audit` préfixe les événements envoyés par l'interface (`UI_`) pour qu'ils ne puissent pas imiter ceux du serveur. Le fichier SIEM est en rotation (10 Mo x 10).
-- Les ordres ont des frais de 0,1 % et un impact de prix plafonné à 0,1 % : acheter puis revendre en boucle ne crée plus de solde. Les dépôts de démo s'arrêtent à 1 000 000 EUR.
+- Les ordres ont des frais de 0,1 % du montant (proportionnels, enregistrés avec l'ordre) et un impact de prix plafonné à 0,1 % : acheter puis revendre en boucle ne crée plus de solde. Les dépôts de démo s'arrêtent à 1 000 000 EUR.
 - Les dépendances sont épinglées (`pip-audit` : aucune vulnérabilité connue au 02/12/2026).
 - Limite connue : les soldes sont en `DOUBLE PRECISION` (arrondis à 8 décimales côté serveur); un passage à `NUMERIC` demande une migration à planifier. L'inscription répond `409` quand le pseudo ou l'e-mail existe, ce qui permet de tester si un compte existe.
 - Les cookies de session sont `HttpOnly` et `SameSite=Strict`; les modifications exigent un jeton anti-CSRF.
