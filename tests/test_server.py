@@ -197,7 +197,7 @@ class ServerTests(unittest.TestCase):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"/assets/app.js", response.data)
-        self.assertIn(b"Bienvenue sur ApexPro", response.data)
+        self.assertIn(b"Bienvenue sur Apex", response.data)
         self.assertNotIn(b"admin2026!", response.data)
         self.assertIn("Content-Security-Policy", response.headers)
         self.assertNotIn("'unsafe-eval'", response.headers["Content-Security-Policy"])
@@ -224,6 +224,8 @@ class ServerTests(unittest.TestCase):
             "os.environ",
             {"FLASK_SECRET_KEY": "a" * 64, "HOST": "0.0.0.0", "COOKIE_SECURE": "0"},
         ), patch.object(server, "APP_ENV", "production"), patch.object(
+            server, "INSECURE_LAB_HTTP", False
+        ), patch.object(
             server.app,
             "config",
             {**server.app.config, "SESSION_COOKIE_SECURE": False},
@@ -232,7 +234,7 @@ class ServerTests(unittest.TestCase):
                 server.validate_configuration()
 
     def test_session_cookies_are_secure_by_default_outside_development(self):
-        if server.APP_ENV != "development":
+        if server.APP_ENV != "development" and not server.INSECURE_LAB_HTTP:
             self.assertTrue(server.app.config["SESSION_COOKIE_SECURE"])
 
     def test_auth_rate_limit_blocks_after_the_configured_threshold(self):
@@ -712,6 +714,159 @@ class ServerTests(unittest.TestCase):
                 raise AssertionError("aucune insertion attendue")
 
         server.backfill_market_history(Connection())
+
+
+class FakeAccountConnection:
+    def __init__(self, password="ancien-mot-de-passe-1"):
+        self.calls = []
+        self.password_hash = server.hash_password(password)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def execute(self, query, params=()):
+        query = " ".join(query.split())
+        self.calls.append((query, params))
+        if "COUNT(*) FILTER" in query:
+            return FakeCursor({"identity_failures": 0, "ip_failures": 0, "identity_global_failures": 0})
+        if query.startswith("SELECT password_hash FROM users"):
+            return FakeCursor({"password_hash": self.password_hash})
+        if query.startswith("UPDATE users SET password_hash"):
+            return FakeCursor({"auth_version": 2})
+        if query.startswith("SELECT EXTRACT(EPOCH"):
+            return FakeCursor({"version": 1234})
+        return FakeCursor()
+
+
+class AccountTests(unittest.TestCase):
+    USER = {"id": 5, "username": "bob", "email": "bob@example.org", "role": "TRADER"}
+    PNG = bytes([0x89]) + b"PNG" + bytes([0x0D, 0x0A, 0x1A, 0x0A]) + b"0" * 64
+
+    def setUp(self):
+        server.app.config.update(TESTING=True)
+        server.app.secret_key = "test-only-secret-key-not-for-deployments"
+        server._mutation_hits.clear()
+        self.client = server.app.test_client()
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = self.USER["id"]
+            browser_session["auth_version"] = 1
+            browser_session["csrf_token"] = "csrf-ok"
+        self.headers = {"X-CSRF-Token": "csrf-ok"}
+
+    def patches(self, connection=None):
+        stack = [
+            patch.object(server, "require_user", return_value=(self.USER, None)),
+            patch.object(server, "log_siem_event"),
+            patch.object(server, "record_audit"),
+        ]
+        if connection is not None:
+            stack.append(patch.object(server, "connect", return_value=connection))
+        return stack
+
+    def post(self, path, **kwargs):
+        from contextlib import ExitStack
+
+        connection = kwargs.pop("connection", None)
+        with ExitStack() as stack:
+            for context in self.patches(connection):
+                stack.enter_context(context)
+            return self.client.post(path, headers=self.headers, **kwargs)
+
+    def test_image_type_is_detected_from_the_bytes(self):
+        self.assertEqual(server.detect_image_type(self.PNG), "image/png")
+        self.assertEqual(server.detect_image_type(bytes([0xFF, 0xD8, 0xFF, 0xE0]) + b"abc"), "image/jpeg")
+        self.assertEqual(server.detect_image_type(b"RIFF" + bytes(4) + b"WEBPVP8 "), "image/webp")
+        self.assertIsNone(server.detect_image_type(b"<svg onload=alert(1)>"))
+        self.assertIsNone(server.detect_image_type(b"GIF89a"))
+
+    def test_avatar_upload_rejects_non_images_even_with_an_image_header(self):
+        response = self.post("/api/account/avatar", data=b"<svg onload=alert(1)>", content_type="image/png")
+        self.assertEqual(response.status_code, 400)
+
+    def test_avatar_upload_rejects_oversized_images(self):
+        big = self.PNG + b"0" * server.AVATAR_MAX_BYTES
+        response = self.post("/api/account/avatar", data=big, content_type="image/png")
+        self.assertEqual(response.status_code, 400)
+
+    def test_avatar_upload_requires_the_csrf_token(self):
+        with patch.object(server, "require_user", return_value=(self.USER, None)), patch.object(
+            server, "log_siem_event"
+        ), patch.object(server, "record_audit"):
+            response = self.client.post("/api/account/avatar", data=self.PNG, content_type="image/png")
+        self.assertEqual(response.status_code, 403)
+
+    def test_avatar_upload_stores_a_valid_image(self):
+        connection = FakeAccountConnection()
+        response = self.post("/api/account/avatar", data=self.PNG, content_type="image/png", connection=connection)
+        self.assertEqual(response.status_code, 200, response.get_json())
+        self.assertEqual(response.json["avatar_version"], 1234)
+        insert = next(params for query, params in connection.calls if "INSERT INTO user_avatars" in query)
+        self.assertEqual(insert[:2], (5, "image/png"))
+
+    def test_password_change_rejects_a_wrong_current_password(self):
+        response = self.post(
+            "/api/account/password",
+            json={"current_password": "pas-le-bon-mot-de-passe", "new_password": "un-nouveau-mot-de-passe-9"},
+            connection=FakeAccountConnection(),
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_password_change_rejects_weak_new_passwords(self):
+        response = self.post(
+            "/api/account/password",
+            json={"current_password": "ancien-mot-de-passe-1", "new_password": "aaaaaaaaaaaaaaaa"},
+            connection=FakeAccountConnection(),
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_password_change_revokes_other_sessions_but_keeps_this_one(self):
+        connection = FakeAccountConnection()
+        response = self.post(
+            "/api/account/password",
+            json={"current_password": "ancien-mot-de-passe-1", "new_password": "un-nouveau-mot-de-passe-9"},
+            connection=connection,
+        )
+        self.assertEqual(response.status_code, 200, response.get_json())
+        update = next(q for q, _ in connection.calls if q.startswith("UPDATE users SET password_hash"))
+        self.assertIn("auth_version = auth_version + 1", update)
+        with self.client.session_transaction() as browser_session:
+            self.assertEqual(browser_session["auth_version"], 2)
+
+    def test_email_change_needs_the_current_password_and_a_valid_address(self):
+        wrong = self.post(
+            "/api/account/email",
+            json={"email": "nouveau@example.org", "password": "mauvais"},
+            connection=FakeAccountConnection(),
+        )
+        self.assertEqual(wrong.status_code, 403)
+        invalid = self.post(
+            "/api/account/email",
+            json={"email": "pas-un-email", "password": "ancien-mot-de-passe-1"},
+            connection=FakeAccountConnection(),
+        )
+        self.assertEqual(invalid.status_code, 400)
+        ok = self.post(
+            "/api/account/email",
+            json={"email": "Nouveau@Example.org", "password": "ancien-mot-de-passe-1"},
+            connection=FakeAccountConnection(),
+        )
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(ok.json["email"], "nouveau@example.org")
+
+    def test_account_endpoints_require_authentication(self):
+        anonymous = server.app.test_client()
+        with patch.object(server, "log_siem_event"):
+            self.assertEqual(anonymous.get("/api/account/avatar").status_code, 401)
+
+    def test_logo_is_served_and_the_page_uses_it(self):
+        self.assertEqual(self.client.get("/assets/logo.svg").status_code, 200)
+        page = self.client.get("/").data
+        self.assertIn(b"logo.svg", page)
+        self.assertNotIn(b'id="live-status"', page)
+        self.assertIn(b'id="tab-account"', page)
 
 
 if __name__ == "__main__":

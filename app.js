@@ -1,8 +1,6 @@
 // ==========================================
 // 1. ÉTAT GLOBAL
 // ==========================================
-const UP_COLOR = '#0ecb81';
-const DOWN_COLOR = '#f6465d';
 const FEE_RATE = 0.001;
 const CANDLE_MAX = 150;
 const CURRENCIES = {
@@ -21,7 +19,7 @@ let cryptos = [
 
 let selectedPairId = 'ETH';
 let currentTradeSide = 'BUY';
-let chartStyle = 'candle';
+let chartStyle = 'line';
 let timeframe = '1m';
 let activeDbTable = 'users';
 let displayCurrency = 'EUR';
@@ -45,12 +43,48 @@ let marketPollInFlight = false;
 let marketPollFailed = false;
 let appInitialized = false;
 
+function cssVar(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
+function systemTheme() {
+    return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
+
+function currentTheme() {
+    return document.documentElement.dataset.theme || systemTheme();
+}
+
+function applyTheme(theme, persist = false) {
+    document.documentElement.dataset.theme = theme;
+    const icon = document.getElementById('theme-icon');
+    if (icon) icon.className = theme === 'dark' ? 'fa-solid fa-sun' : 'fa-solid fa-moon';
+    if (persist) {
+        try { window.localStorage.setItem('apex.theme', theme); } catch (_error) { /* ignoré */ }
+    }
+}
+
+function toggleTheme() {
+    applyTheme(currentTheme() === 'dark' ? 'light' : 'dark', true);
+    buildChart();
+}
+
+try {
+    const savedTheme = window.localStorage.getItem('apex.theme');
+    if (savedTheme === 'light' || savedTheme === 'dark') document.documentElement.dataset.theme = savedTheme;
+} catch (_error) { /* thème du système */ }
+
 try {
     const saved = window.localStorage.getItem('apex.currency');
     if (saved && CURRENCIES[saved]) displayCurrency = saved;
 } catch (_error) { /* stockage indisponible : on garde EUR */ }
 
 const uiActions = {
+    pickAvatar: () => document.getElementById('avatar-file').click(),
+    removeAvatar: () => removeAvatar(),
+    handleEmailSubmit: (_value, _element, event) => handleEmailSubmit(event),
+    handlePasswordSubmit: (_value, _element, event) => handlePasswordSubmit(event),
+    toggleTheme: () => toggleTheme(),
     switchTab: value => switchTab(value),
     showAuthForm: value => showAuthForm(value),
     togglePairDropdown: () => togglePairDropdown(),
@@ -68,6 +102,11 @@ const uiActions = {
     switchDbTable: value => switchDbTable(value),
     exportDbJson: () => exportDbJson(),
     resetDbToDefault: () => resetDbToDefault(),
+    adminSetBalance: value => adminSetBalance(Number(value)),
+    adminToggleRole: value => adminToggleRole(Number(value)),
+    adminRevokeSessions: value => adminUserAction(Number(value), 'revoke-sessions', 'POST', {}, 'Sessions révoquées.'),
+    adminResetPassword: value => adminResetPassword(Number(value)),
+    adminDeleteUser: value => adminDeleteUser(Number(value)),
     toggleGlobalSecurityMode: () => toggleGlobalSecurityMode(),
     triggerCsrfSimulation: () => triggerCsrfSimulation(),
     clearAuditConsole: () => clearAuditConsole(),
@@ -110,6 +149,10 @@ document.addEventListener('change', event => {
     const action = event.target.dataset.changeAction;
     if (action === 'toggleIndividualVuln') toggleIndividualVuln(event.target.dataset.vuln, event.target.checked);
     if (action === 'setDisplayCurrency') setDisplayCurrency(event.target.value);
+    if (event.target.id === 'avatar-file' && event.target.files[0]) {
+        handleAvatarFile(event.target.files[0]);
+        event.target.value = '';
+    }
 });
 
 // ==========================================
@@ -198,7 +241,7 @@ function ownWallet() {
 window.addEventListener('load', initializeApp);
 
 async function initializeApp() {
-    showPageLoader('Initialisation d’ApexPro', 'Connexion au moteur de données...');
+    showPageLoader('Initialisation d’Apex', 'Connexion au moteur de données...');
     try {
         db = await apiRequest('/api/state');
         currentUser = db.current_user || db.users[0];
@@ -216,6 +259,7 @@ async function initializeApp() {
 
 function initializeAuthenticatedApp() {
     document.getElementById('currency-select').value = displayCurrency;
+    applyTheme(currentTheme());
     refreshCurrencyLabels();
     renderHeaderUser();
     applyMarketSnapshot(db.market);
@@ -372,6 +416,7 @@ function applyAdminState(state) {
     db.transactions = state.transactions;
     db.audit_logs = state.audit_logs;
     if (isTabVisible('database')) renderDbInspector();
+    if (isTabVisible('admin')) renderAdminPanel();
 }
 
 // ==========================================
@@ -430,8 +475,8 @@ function renderTicker(directions = new Map()) {
         const chips = cryptos.map(crypto => `
             <button type="button" class="ticker-chip" data-action="selectPair" data-value="${crypto.id}" data-id="${crypto.id}" tabindex="-1">
                 <span class="ticker-sym">${escapeHtml(crypto.id)}</span>
-                <span class="ticker-price font-mono-pro"></span>
-                <span class="ticker-change font-mono-pro"></span>
+                <span class="ticker-price num"></span>
+                <span class="ticker-change num"></span>
             </button>`).join('');
         // Deux groupes identiques : l'animation CSS défile de -50 % puis reboucle sans à-coup.
         const group = `<div class="ticker-group">${chips}${chips}</div>`;
@@ -443,7 +488,7 @@ function renderTicker(directions = new Map()) {
             const changeEl = chip.querySelector('.ticker-change');
             priceEl.innerText = fmtPrice(crypto.price);
             changeEl.innerText = fmtPct(crypto.change24h);
-            changeEl.className = `ticker-change font-mono-pro ${crypto.change24h >= 0 ? 'text-pro-green' : 'text-pro-red'}`;
+            changeEl.className = `ticker-change num ${crypto.change24h >= 0 ? 'text-up' : 'text-down'}`;
             chip.classList.toggle('is-active', crypto.id === selectedPairId);
             flash(priceEl, directions.get(crypto.id));
         });
@@ -454,22 +499,24 @@ function renderMarketList(directions = new Map()) {
     const list = document.getElementById('market-list');
     if (list.children.length !== cryptos.length) {
         list.innerHTML = cryptos.map(crypto => `
-            <button type="button" class="market-row" data-action="selectPair" data-value="${crypto.id}" data-id="${crypto.id}" data-search="${escapeHtml(`${crypto.id} ${crypto.name}`.toLowerCase())}">
-                <span class="font-bold text-white"><span class="text-amber-400 mr-1">${escapeHtml(crypto.icon)}</span><span class="ml-name"></span></span>
-                <span class="ml-price font-mono-pro text-gray-200"></span>
-                <span class="ml-change font-mono-pro"></span>
+            <button type="button" class="market-row" data-action="selectPair" data-value="${crypto.id}" data-id="${crypto.id}">
+                <span class="list-main">
+                    <span class="coin coin-sm coin-${crypto.id}">${escapeHtml(crypto.icon)}</span>
+                    <span class="ml-name"></span>
+                </span>
+                <span class="list-end"><span class="ml-price block"></span><span class="ml-change"></span></span>
             </button>`).join('');
     }
     cryptos.forEach(crypto => {
         const row = list.querySelector(`[data-id="${crypto.id}"]`);
         if (!row) return;
         row.dataset.search = `${crypto.id} ${crypto.name}`.toLowerCase();
-        row.querySelector('.ml-name').innerText = pairLabel(crypto.id);
+        row.querySelector('.ml-name').innerText = crypto.name;
         const priceEl = row.querySelector('.ml-price');
         priceEl.innerText = fmtPrice(crypto.price);
         const changeEl = row.querySelector('.ml-change');
         changeEl.innerText = fmtPct(crypto.change24h);
-        changeEl.className = `ml-change font-mono-pro ${crypto.change24h >= 0 ? 'text-pro-green' : 'text-pro-red'}`;
+        changeEl.className = `ml-change ${crypto.change24h >= 0 ? 'text-up' : 'text-down'}`;
         row.classList.toggle('is-active', crypto.id === selectedPairId);
         flash(priceEl, directions.get(crypto.id));
     });
@@ -486,16 +533,16 @@ function filterMarketList() {
 function renderPairDropdownItems() {
     const container = document.getElementById('pair-list-items');
     container.innerHTML = cryptos.map(crypto => `
-        <div data-action="selectPair" data-value="${crypto.id}" class="flex items-center justify-between p-2 rounded hover:bg-[#2b2f36] cursor-pointer text-xs">
-            <div class="flex items-center space-x-2">
-                <span class="font-bold text-amber-400 font-mono">${escapeHtml(crypto.icon)}</span>
-                <span class="font-bold text-white font-mono">${escapeHtml(pairLabel(crypto.id))}</span>
-            </div>
-            <div class="text-right font-mono">
-                <div class="text-white font-bold">${escapeHtml(fmtPrice(crypto.price))}</div>
-                <div class="text-[10px] ${crypto.change24h >= 0 ? 'text-pro-green' : 'text-pro-red'}">${fmtPct(crypto.change24h)}</div>
-            </div>
-        </div>
+        <button type="button" class="menu-item" data-action="selectPair" data-value="${crypto.id}">
+            <span class="list-main">
+                <span class="coin coin-sm coin-${crypto.id}">${escapeHtml(crypto.icon)}</span>
+                <span><strong>${escapeHtml(crypto.name)}</strong><small>${escapeHtml(pairLabel(crypto.id))}</small></span>
+            </span>
+            <span class="list-end">
+                <strong>${escapeHtml(fmtPrice(crypto.price))}</strong>
+                <small class="${crypto.change24h >= 0 ? 'text-up' : 'text-down'}">${fmtPct(crypto.change24h)}</small>
+            </span>
+        </button>
     `).join('');
 }
 
@@ -511,7 +558,10 @@ function selectPair(id) {
     const changed = selectedPairId !== id;
     selectedPairId = id;
 
-    document.getElementById('header-pair-icon').innerText = crypto.icon;
+    const pairIcon = document.getElementById('header-pair-icon');
+    pairIcon.innerText = crypto.icon;
+    pairIcon.className = `coin coin-${id}`;
+    document.getElementById('header-pair-sub').innerText = crypto.name;
     document.getElementById('header-pair-name').innerText = pairLabel(id);
     document.getElementById('chart-title').innerText = pairLabel(id);
     document.getElementById('trade-symbol-label').innerText = id;
@@ -534,13 +584,12 @@ function selectPair(id) {
 function updateHeaderStats(crypto, direction = 0) {
     const priceEl = document.getElementById('stat-price');
     priceEl.innerText = fmtPrice(crypto.price);
-    priceEl.className = `text-xl font-bold ${crypto.price >= crypto.prevPrice ? 'text-pro-green' : 'text-pro-red'}`;
     flash(priceEl, direction);
     const eurHint = document.getElementById('stat-price-eur');
     eurHint.innerText = displayCurrency === 'EUR' ? '' : `≈ ${fmtNumber(crypto.price, priceDigits(crypto.price))} €`;
     const changeEl = document.getElementById('stat-change');
     changeEl.innerText = fmtPct(crypto.change24h);
-    changeEl.className = `font-bold ${crypto.change24h >= 0 ? 'text-pro-green' : 'text-pro-red'}`;
+    changeEl.className = `change-chip ${crypto.change24h >= 0 ? 'text-up' : 'text-down'}`;
     document.getElementById('stat-high').innerText = fmtPrice(crypto.high24h);
     document.getElementById('stat-low').innerText = fmtPrice(crypto.low24h);
     document.getElementById('stat-volume').innerText = fmtNumber(toDisplay(crypto.volume24h), 2);
@@ -597,9 +646,8 @@ function updateChartInfo() {
     const f = value => fmtNumber(value * currencyRate(), digits);
     const change = last.c - last.o;
     const pct = last.o ? change / last.o * 100 : 0;
-    const colorClass = change >= 0 ? 'text-pro-green' : 'text-pro-red';
-    info.className = `font-mono-pro text-[11px] ${colorClass}`;
-    info.innerText = `O ${f(last.o)}  H ${f(last.h)}  B ${f(last.l)}  C ${f(last.c)}  ${change >= 0 ? '+' : '−'}${fmtNumber(Math.abs(change) * currencyRate(), digits)} (${fmtPct(pct)})`;
+    info.className = `num text-xs ${change >= 0 ? 'text-up' : 'text-down'}`;
+    info.innerText = `O ${f(last.o)}  H ${f(last.h)}  B ${f(last.l)}  C ${f(last.c)}  (${fmtPct(pct)})`;
 }
 
 // Ligne pointillée et étiquette du dernier prix, comme sur Binance / TradingView.
@@ -613,24 +661,28 @@ const lastPricePlugin = {
         const y = yScale.getPixelForValue(last.c * rate);
         const { ctx, chartArea } = chart;
         if (y < chartArea.top || y > chartArea.bottom) return;
-        const color = last.c >= last.o ? UP_COLOR : DOWN_COLOR;
+        const color = last.c >= last.o ? cssVar('--up') : cssVar('--down');
         const text = fmtNumber(last.c * rate, priceDigits(last.c * rate));
         ctx.save();
         ctx.strokeStyle = color;
         ctx.lineWidth = 1;
-        ctx.setLineDash([4, 3]);
+        ctx.setLineDash([3, 4]);
+        ctx.globalAlpha = 0.7;
         ctx.beginPath();
         ctx.moveTo(chartArea.left, y);
         ctx.lineTo(chartArea.right, y);
         ctx.stroke();
+        ctx.globalAlpha = 1;
         ctx.setLineDash([]);
-        ctx.font = '11px ui-monospace, SFMono-Regular, monospace';
-        const width = ctx.measureText(text).width + 12;
+        ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        const width = ctx.measureText(text).width + 14;
         ctx.fillStyle = color;
-        ctx.fillRect(chartArea.right, y - 9, width, 18);
-        ctx.fillStyle = '#0b0e11';
+        ctx.beginPath();
+        ctx.roundRect(chartArea.right + 2, y - 10, width, 20, 10);
+        ctx.fill();
+        ctx.fillStyle = '#fff';
         ctx.textBaseline = 'middle';
-        ctx.fillText(text, chartArea.right + 6, y);
+        ctx.fillText(text, chartArea.right + 9, y + 0.5);
         ctx.restore();
     }
 };
@@ -645,22 +697,33 @@ function candleLabel(timestamp) {
 
 function chartDatasets() {
     const rate = currencyRate();
+    const up = cssVar('--up');
+    const down = cssVar('--down');
     if (chartStyle === 'line') {
         const closes = candles.map(candle => candle.c * rate);
         const rising = closes.length < 2 || closes[closes.length - 1] >= closes[0];
+        const color = rising ? up : down;
         return [{
             label: 'Prix',
             data: closes,
-            borderColor: rising ? UP_COLOR : DOWN_COLOR,
-            backgroundColor: rising ? 'rgba(14, 203, 129, 0.10)' : 'rgba(246, 70, 93, 0.10)',
+            borderColor: color,
+            backgroundColor: context => {
+                const { chart } = context;
+                if (!chart.chartArea) return 'transparent';
+                const gradient = chart.ctx.createLinearGradient(0, chart.chartArea.top, 0, chart.chartArea.bottom);
+                gradient.addColorStop(0, color + '33');
+                gradient.addColorStop(1, color + '00');
+                return gradient;
+            },
             fill: true,
-            tension: 0.2,
+            tension: 0.25,
             pointRadius: 0,
-            pointHoverRadius: 4,
-            borderWidth: 2
+            pointHoverRadius: 5,
+            pointHoverBackgroundColor: color,
+            borderWidth: 2.25
         }];
     }
-    const colors = candles.map(candle => (candle.c >= candle.o ? UP_COLOR : DOWN_COLOR));
+    const colors = candles.map(candle => (candle.c >= candle.o ? up : down));
     return [
         {
             label: 'Mèche',
@@ -703,6 +766,8 @@ function buildChart() {
     }
     empty.classList.toggle('hidden', candles.length > 0);
     const rate = currencyRate();
+    const muted = cssVar('--muted');
+    const grid = cssVar('--line');
     tradingChartStyle = chartStyle;
     updateChartInfo();
     tradingChart = new Chart(canvas.getContext('2d'), {
@@ -719,30 +784,40 @@ function buildChart() {
                 legend: { display: false },
                 tooltip: {
                     filter: item => item.datasetIndex === (chartStyle === 'line' ? 0 : 1),
+                    backgroundColor: cssVar('--surface'),
+                    titleColor: cssVar('--fg'),
+                    bodyColor: cssVar('--fg2'),
+                    borderColor: grid,
+                    borderWidth: 1,
+                    cornerRadius: 12,
+                    padding: 10,
+                    displayColors: false,
                     callbacks: {
                         label(context) {
                             const candle = candles[context.dataIndex];
                             if (!candle) return '';
                             const digits = priceDigits(candle.c * rate);
                             const f = value => fmtNumber(value * rate, digits);
-                            return [`O ${f(candle.o)}  H ${f(candle.h)}`, `B ${f(candle.l)}  C ${f(candle.c)}`];
+                            return [`Ouv. ${f(candle.o)}   Haut ${f(candle.h)}`, `Bas ${f(candle.l)}   Clôt. ${f(candle.c)}`];
                         }
                     }
                 }
             },
             scales: {
                 x: {
-                    grid: { color: '#1b1f26' },
-                    ticks: { color: '#848e9c', maxTicksLimit: window.innerWidth < 640 ? 4 : 9, maxRotation: 0 }
+                    grid: { display: false },
+                    border: { display: false },
+                    ticks: { color: muted, maxTicksLimit: window.innerWidth < 640 ? 4 : 8, maxRotation: 0 }
                 },
                 y: {
                     position: 'right',
                     beginAtZero: false,
-                    grace: '6%',
-                    grid: { color: '#1b1f26' },
+                    grace: '8%',
+                    grid: { color: grid },
+                    border: { display: false },
                     ticks: {
-                        color: '#848e9c',
-                        maxTicksLimit: 7,
+                        color: muted,
+                        maxTicksLimit: 6,
                         callback: value => fmtNumber(Number(value), priceDigits(Number(value)))
                     }
                 }
@@ -766,18 +841,15 @@ function updateChartEmptyState() {
 
 function toggleChartType(style) {
     chartStyle = style === 'line' ? 'line' : 'candle';
-    const active = 'px-2.5 py-1 rounded bg-[#2b2f36] text-amber-400 text-xs font-bold';
-    const inactive = 'px-2.5 py-1 rounded bg-[#0b0e11] text-gray-400 hover:text-white text-xs';
-    document.getElementById('btn-chart-candle').className = chartStyle === 'candle' ? active : inactive;
-    document.getElementById('btn-chart-line').className = chartStyle === 'line' ? active : inactive;
+    document.getElementById('btn-chart-line').classList.toggle('is-active', chartStyle === 'line');
+    document.getElementById('btn-chart-candle').classList.toggle('is-active', chartStyle === 'candle');
     buildChart();
 }
 
 function setTimeframe(tf) {
     timeframe = tf;
     document.querySelectorAll('.tf-btn').forEach(button => {
-        const isActive = button.dataset.value === tf;
-        button.className = `tf-btn text-[11px] px-2 py-1 rounded ${isActive ? 'bg-amber-500 text-black font-bold' : 'text-gray-400 hover:text-white'}`;
+        button.classList.toggle('is-active', button.dataset.value === tf);
     });
     candles = [];
     buildChart();
@@ -827,7 +899,7 @@ function renderOrderBook() {
 
     const mid = document.getElementById('orderbook-mid-value');
     mid.innerText = fmtPrice(crypto.price);
-    mid.className = crypto.price >= crypto.prevPrice ? 'text-pro-green' : 'text-pro-red';
+    mid.className = crypto.price >= crypto.prevPrice ? 'text-up' : 'text-down';
     const spread = (asks[0].price - bids[0].price) / crypto.price * 100;
     document.getElementById('orderbook-spread').innerText = `Spread ${fmtNumber(spread, 2)} %`;
 }
@@ -837,14 +909,14 @@ function renderLiveTradesStream() {
     const pair = `${selectedPairId}/EUR`;
     const trades = marketRecentTrades.filter(trade => trade.pair === pair).slice(0, 14);
     if (trades.length === 0) {
-        container.innerHTML = '<div class="text-[11px] text-gray-500 text-center py-3">Aucune transaction récente sur cette paire</div>';
+        container.innerHTML = '<div class="muted text-xs text-center py-4">Aucune transaction récente sur cette paire</div>';
         return;
     }
     container.innerHTML = trades.map(trade => `
-        <div class="grid grid-cols-3 text-[11px] text-right ${trade.side === 'BUY' ? 'text-pro-green' : 'text-pro-red'}">
+        <div class="tr-row ${trade.side === 'BUY' ? 'text-up' : 'text-down'}">
             <span class="text-left">${escapeHtml(fmtNumber(toDisplay(trade.price), priceDigits(toDisplay(trade.price))))}</span>
             <span>${escapeHtml(fmtNumber(Number(trade.amount), 4))}</span>
-            <span class="text-gray-500">${escapeHtml(trade.timestamp)}</span>
+            <span class="muted">${escapeHtml(trade.timestamp)}</span>
         </div>
     `).join('');
 }
@@ -855,7 +927,7 @@ function renderLiveTradesStream() {
 function switchTab(tabId) {
     const targetTab = document.getElementById(`tab-${tabId}`);
     if (!targetTab) return;
-    if (['database', 'cyber-lab'].includes(tabId) && currentUser?.role !== 'SUPERADMIN') {
+    if (['admin', 'database', 'cyber-lab'].includes(tabId) && currentUser?.role !== 'SUPERADMIN') {
         showToast('Accès refusé', 'Cette page est réservée à l’administration.', 'error');
         return;
     }
@@ -863,11 +935,8 @@ function switchTab(tabId) {
     document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden'));
     targetTab.classList.remove('hidden');
     document.querySelectorAll('.nav-btn').forEach(button => {
-        const isActive = button.dataset.value === tabId && tabId !== 'cyber-lab';
-        button.classList.toggle('text-amber-400', isActive);
-        button.classList.toggle('bg-[#2b2f36]', isActive);
-        button.classList.toggle('text-gray-400', !isActive);
-        button.dataset.active = String(isActive);
+        const isActive = button.dataset.value === tabId;
+        button.classList.toggle('is-active', isActive);
     });
 
     if (tabId === 'trading') {
@@ -878,9 +947,20 @@ function switchTab(tabId) {
         renderWalletTab();
     } else if (tabId === 'history') {
         renderUserOrdersHistory();
+    } else if (tabId === 'admin') {
+        renderAdminPanel();
     } else if (tabId === 'database') {
         renderDbInspector();
+    } else if (tabId === 'account') {
+        renderAccount();
     }
+}
+
+function avatarInner(user) {
+    if (user.avatar_version) {
+        return `<img src="/api/account/avatar?v=${encodeURIComponent(user.avatar_version)}" alt="Photo de profil de ${escapeHtml(user.username)}">`;
+    }
+    return escapeHtml(user.username.slice(0, 1).toUpperCase());
 }
 
 function renderHeaderUser() {
@@ -890,15 +970,145 @@ function renderHeaderUser() {
         button.classList.toggle('hidden', !isAdmin);
     });
     container.innerHTML = `
-        <div class="text-right text-xs hidden sm:block">
-            <div class="font-bold text-white">${escapeHtml(currentUser.username)}</div>
-            <div class="text-[10px] text-purple-400 font-mono">${escapeHtml(currentUser.role)}</div>
-        </div>
-        <button data-action="logout" class="px-2.5 py-1 bg-[#2b2f36] hover:bg-gray-700 text-gray-200 rounded text-xs font-bold">
-            <i class="fa-solid fa-right-from-bracket mr-1"></i>Déconnexion
-        </button>
+        <button type="button" class="avatar" data-action="switchTab" data-value="account" aria-label="Mon compte" title="Mon compte : ${escapeHtml(currentUser.username)}">${avatarInner(currentUser)}</button>
+        <button data-action="logout" class="icon-btn" aria-label="Se déconnecter" title="Se déconnecter"><i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i></button>
     `;
     updateHeaderPortfolioBalance();
+}
+
+// ==========================================
+// COMPTE : photo, e-mail, mot de passe
+// ==========================================
+function renderAccount() {
+    if (!currentUser) return;
+    const avatar = document.getElementById('account-avatar');
+    avatar.innerHTML = `${avatarInner(currentUser)}<span class="avatar-edit"><i class="fa-solid fa-camera" aria-hidden="true"></i></span>`;
+    document.getElementById('avatar-remove').classList.toggle('hidden', !currentUser.avatar_version);
+    document.getElementById('account-name').innerText = currentUser.username;
+    document.getElementById('account-role').innerText = currentUser.role === 'SUPERADMIN' ? 'Administrateur' : 'Trader';
+    document.getElementById('account-since').innerText = `Membre depuis le ${new Date(String(currentUser.created_at).replace(' ', 'T')).toLocaleDateString('fr-FR')}`;
+    document.getElementById('account-email').placeholder = currentUser.email;
+
+    const wallet = ownWallet();
+    const orders = db.transactions.filter(t => t.user_id === currentUser.id).length;
+    const rows = [
+        ['Pseudo', currentUser.username],
+        ['Adresse e-mail', currentUser.email],
+        ['Identifiant', `#${currentUser.id}`],
+        ['Valeur du portefeuille', wallet ? fmtMoney(walletTotalEur(wallet)) : '—'],
+        ['Ordres passés', String(orders)]
+    ];
+    document.getElementById('account-info').innerHTML = rows.map(([label, value]) => `
+        <div class="list-row"><span class="muted">${escapeHtml(label)}</span><strong class="num break-all text-right">${escapeHtml(value)}</strong></div>
+    `).join('');
+}
+
+function loadImage(source) {
+    return new Promise((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error('Image illisible.'));
+        image.src = source;
+    });
+}
+
+function readAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error('Lecture du fichier impossible.'));
+        reader.readAsDataURL(file);
+    });
+}
+
+async function squareAvatarBlob(file) {
+    const image = await loadImage(await readAsDataUrl(file));
+    const size = 256;
+    const side = Math.min(image.width, image.height);
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, size, size);
+    ctx.drawImage(image, (image.width - side) / 2, (image.height - side) / 2, side, side, 0, 0, size, size);
+    return new Promise((resolve, reject) => {
+        canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error('Conversion impossible.'))), 'image/jpeg', 0.88);
+    });
+}
+
+async function handleAvatarFile(file) {
+    if (!file.type.startsWith('image/') || file.size > 12 * 1024 * 1024) {
+        showToast('Photo refusée', 'Choisis une image (PNG, JPEG ou WebP) de moins de 12 Mo.', 'error');
+        return;
+    }
+    try {
+        const blob = await squareAvatarBlob(file);
+        const response = await fetch('/api/account/avatar', {
+            method: 'POST',
+            headers: { 'Content-Type': 'image/jpeg', 'X-CSRF-Token': db.csrf_token },
+            body: blob
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || `Erreur (${response.status})`);
+        currentUser.avatar_version = result.avatar_version;
+        renderHeaderUser();
+        renderAccount();
+        showToast('Photo mise à jour', 'Votre nouvelle photo de profil est enregistrée.', 'success');
+    } catch (error) {
+        showToast('Photo refusée', error.message, 'error');
+    }
+}
+
+async function removeAvatar() {
+    try {
+        await apiRequest('/api/account/avatar', { method: 'DELETE' });
+        currentUser.avatar_version = null;
+        renderHeaderUser();
+        renderAccount();
+        showToast('Photo supprimée', 'Votre photo de profil a été retirée.', 'info');
+    } catch (error) {
+        showToast('Erreur', error.message, 'error');
+    }
+}
+
+async function handleEmailSubmit(e) {
+    e.preventDefault();
+    const email = document.getElementById('account-email').value;
+    const password = document.getElementById('account-email-password').value;
+    try {
+        const result = await apiRequest('/api/account/email', {
+            method: 'POST',
+            body: JSON.stringify({ email, password })
+        });
+        currentUser.email = result.email;
+        document.getElementById('email-form').reset();
+        renderAccount();
+        showToast('E-mail mis à jour', result.email, 'success');
+    } catch (error) {
+        showToast('E-mail refusé', error.message, 'error');
+    }
+}
+
+async function handlePasswordSubmit(e) {
+    e.preventDefault();
+    const current = document.getElementById('account-current-password').value;
+    const next = document.getElementById('account-new-password').value;
+    const confirmation = document.getElementById('account-new-password2').value;
+    if (next !== confirmation) {
+        showToast('Mot de passe', 'La confirmation ne correspond pas.', 'error');
+        return;
+    }
+    try {
+        await apiRequest('/api/account/password', {
+            method: 'POST',
+            body: JSON.stringify({ current_password: current, new_password: next })
+        });
+        document.getElementById('password-form').reset();
+        showToast('Mot de passe modifié', 'Vos autres sessions ont été déconnectées.', 'success');
+    } catch (error) {
+        showToast('Mot de passe refusé', error.message, 'error');
+    }
 }
 
 function walletTotalEur(wallet) {
@@ -920,25 +1130,11 @@ function updateHeaderPortfolioBalance() {
 // ==========================================
 function setTradeSide(side) {
     currentTradeSide = side;
-    const buyBtn = document.getElementById('tab-buy-btn');
-    const sellBtn = document.getElementById('tab-sell-btn');
-    const submitBtn = document.getElementById('btn-submit-order');
-    const label = document.getElementById('btn-order-label');
-    const indicator = document.getElementById('trade-side-indicator');
-
-    if (side === 'BUY') {
-        buyBtn.className = 'py-2 rounded font-extrabold text-xs bg-pro-green text-black transition';
-        sellBtn.className = 'py-2 rounded font-extrabold text-xs bg-[#2b2f36] text-gray-400 hover:text-white transition';
-        submitBtn.className = 'w-full py-3 rounded font-extrabold text-sm bg-pro-green text-black hover:opacity-90 transition flex items-center justify-center space-x-2';
-        label.innerText = `Acheter ${selectedPairId}`;
-        indicator.innerText = 'Achat Spot';
-    } else {
-        sellBtn.className = 'py-2 rounded font-extrabold text-xs bg-pro-red text-white transition';
-        buyBtn.className = 'py-2 rounded font-extrabold text-xs bg-[#2b2f36] text-gray-400 hover:text-white transition';
-        submitBtn.className = 'w-full py-3 rounded font-extrabold text-sm bg-pro-red text-white hover:opacity-90 transition flex items-center justify-center space-x-2';
-        label.innerText = `Vendre ${selectedPairId}`;
-        indicator.innerText = 'Vente Spot';
-    }
+    document.getElementById('tab-buy-btn').classList.toggle('is-active', side === 'BUY');
+    document.getElementById('tab-sell-btn').classList.toggle('is-active', side === 'SELL');
+    document.getElementById('btn-submit-order').className = `btn btn-block ${side === 'BUY' ? 'btn-buy' : 'btn-sell'}`;
+    document.getElementById('btn-order-label').innerText = `${side === 'BUY' ? 'Acheter' : 'Vendre'} ${selectedPairId}`;
+    document.getElementById('trade-side-indicator').innerText = side === 'BUY' ? 'Achat Spot' : 'Vente Spot';
     document.getElementById('order-amount-input').value = '';
     syncPercentRange();
     calculateOrderSummary();
@@ -1029,19 +1225,20 @@ async function handleTradeSubmission(e) {
 }
 
 function orderRowHtml(t) {
+    const id = String(t.pair).split('/')[0];
+    const isBuy = t.side === 'BUY';
     return `
-        <div class="bg-[#0b0e11] p-2 rounded border border-[#2b2f36] text-[11px] flex justify-between items-center">
-            <div>
-                <div class="flex items-center space-x-2">
-                    <span class="font-bold ${t.side === 'BUY' ? 'text-pro-green' : 'text-pro-red'}">${escapeHtml(t.side)}</span>
-                    <span class="text-white">${escapeHtml(String(t.pair).replace('/EUR', `/${displayCurrency}`))}</span>
-                </div>
-                <div class="text-[10px] text-gray-500">${escapeHtml(fmtDate(t.timestamp))}</div>
-                <div class="text-[10px] text-purple-300 italic">${escapeHtml(t.note)}</div>
+        <div class="list-row">
+            <div class="list-main">
+                <span class="coin coin-sm coin-${escapeHtml(id)}">${escapeHtml((cryptos.find(c => c.id === id) || {}).icon || id.slice(0, 1))}</span>
+                <span>
+                    <strong>${isBuy ? 'Achat' : 'Vente'} ${escapeHtml(id)}</strong>
+                    <small>${escapeHtml(fmtDate(t.timestamp))}${t.note ? ' · ' + escapeHtml(t.note) : ''}</small>
+                </span>
             </div>
-            <div class="text-right">
-                <div class="text-gray-200 font-bold">${escapeHtml(fmtNumber(Number(t.amount), 4))} @ ${escapeHtml(fmtPrice(t.price))}</div>
-                <div class="text-[10px] text-gray-400">${escapeHtml(fmtMoney(t.total))} · frais ${escapeHtml(fmtMoney(t.fee || 0, feeDigits(t.fee || 0)))}</div>
+            <div class="list-end">
+                <strong class="${isBuy ? 'text-down' : 'text-up'}">${isBuy ? '−' : '+'}${escapeHtml(fmtMoney(t.total))}</strong>
+                <small>${escapeHtml(fmtNumber(Number(t.amount), 4))} @ ${escapeHtml(fmtPrice(t.price))} · frais ${escapeHtml(fmtMoney(t.fee || 0, feeDigits(t.fee || 0)))}</small>
             </div>
         </div>`;
 }
@@ -1052,7 +1249,7 @@ function renderMiniOrders() {
     document.getElementById('mini-orders-count').innerText = `${mine.length} ordre${mine.length > 1 ? 's' : ''}`;
     container.innerHTML = mine.length
         ? mine.map(orderRowHtml).join('')
-        : '<div class="text-[11px] text-gray-500 text-center py-3">Aucun ordre récent</div>';
+        : '<div class="muted text-xs text-center py-4">Aucun ordre récent</div>';
 }
 
 function renderUserOrdersHistory() {
@@ -1061,7 +1258,7 @@ function renderUserOrdersHistory() {
     document.getElementById('user-tx-count').innerText = `${userTxs.length} ordre${userTxs.length > 1 ? 's' : ''}`;
     container.innerHTML = userTxs.length
         ? userTxs.map(orderRowHtml).join('')
-        : '<div class="text-[11px] text-gray-500 text-center py-3">Aucun ordre récent</div>';
+        : '<div class="muted text-sm text-center py-6">Aucun ordre pour le moment.</div>';
     renderMiniOrders();
 }
 
@@ -1069,30 +1266,26 @@ function renderUserOrdersHistory() {
 // 10. MARCHÉS
 // ==========================================
 function renderMarketsTable() {
-    const tbody = document.getElementById('markets-table-body');
-    tbody.innerHTML = cryptos.map(c => `
-        <tr class="hover:bg-[#2b2f36]/40 cursor-pointer" data-action="openMarketPair" data-value="${c.id}">
-            <td data-label="Paire / crypto" class="p-3 font-bold text-white flex items-center space-x-2">
-                <span class="text-amber-400 font-mono text-sm">${escapeHtml(c.icon)}</span>
-                <span>${escapeHtml(c.name)} (${escapeHtml(pairLabel(c.id))})</span>
-            </td>
-            <td data-label="Cours" class="p-3 text-white font-bold">${escapeHtml(fmtPrice(c.price))}</td>
-            <td data-label="Variation 24h" class="p-3 font-bold ${c.change24h >= 0 ? 'text-pro-green' : 'text-pro-red'}">${fmtPct(c.change24h)}</td>
-            <td data-label="Plus haut 24h" class="market-mobile-extra p-3 text-gray-300">${escapeHtml(fmtPrice(c.high24h))}</td>
-            <td data-label="Plus bas 24h" class="market-mobile-extra p-3 text-gray-300">${escapeHtml(fmtPrice(c.low24h))}</td>
-            <td data-label="Volume 24h" class="market-mobile-extra p-3 text-gray-300">${escapeHtml(fmtMoney(c.volume24h))}</td>
-            <td data-label="Action" class="p-3 text-right">
-                <button class="px-2.5 py-1 bg-amber-500 text-black font-bold rounded hover:bg-amber-400">Trader</button>
-            </td>
-        </tr>
+    const container = document.getElementById('markets-table-body');
+    container.innerHTML = cryptos.map(c => `
+        <button type="button" class="list-row row-link" data-action="openMarketPair" data-value="${c.id}">
+            <span class="list-main">
+                <span class="coin coin-${c.id}">${escapeHtml(c.icon)}</span>
+                <span><strong>${escapeHtml(c.name)}</strong><small>${escapeHtml(pairLabel(c.id))}</small></span>
+            </span>
+            <span class="list-end">
+                <strong>${escapeHtml(fmtPrice(c.price))}</strong>
+                <small class="${c.change24h >= 0 ? 'text-up' : 'text-down'}">${fmtPct(c.change24h)}</small>
+            </span>
+        </button>
     `).join('');
     filterMarketTable();
 }
 
 function filterMarketTable() {
-    const query = (document.getElementById('market-search-input')?.value || '').toLowerCase();
-    document.querySelectorAll('#markets-table-body tr').forEach(row => {
-        row.style.display = row.innerText.toLowerCase().includes(query) ? '' : 'none';
+    const query = (document.getElementById('market-search-input')?.value || '').trim().toLowerCase();
+    document.querySelectorAll('#markets-table-body .list-row').forEach(row => {
+        row.classList.toggle('hidden', Boolean(query) && !row.innerText.toLowerCase().includes(query));
     });
 }
 
@@ -1105,7 +1298,6 @@ function renderWalletTab() {
         document.getElementById('wallet-total-est').innerText = '—';
         document.getElementById('wallet-pub-key-display').innerText = 'Portefeuille non accessible';
         document.getElementById('wallet-assets-rows').innerHTML = '';
-        document.getElementById('wallet-assets-cards').innerHTML = '';
         return;
     }
 
@@ -1133,16 +1325,17 @@ function renderWalletTab() {
     ];
     const share = asset => (total > 0 ? asset.valueEur / total * 100 : 0);
 
-    document.getElementById('wallet-assets-rows').innerHTML = assets.map(asset => `
-        <tr>
-            <td data-label="Actif" class="py-2.5 font-bold text-white">${escapeHtml(asset.icon || '€')} ${escapeHtml(asset.name)} (${escapeHtml(asset.symbol)})</td>
-            <td data-label="Solde" class="py-2.5">${escapeHtml(fmtNumber(asset.balance, asset.digits))}</td>
-            <td data-label="Valeur" class="py-2.5 text-gray-300">${escapeHtml(fmtMoney(asset.valueEur))}</td>
-            <td data-label="Part" class="py-2.5 text-gray-400">${escapeHtml(fmtNumber(share(asset), 1))} %</td>
-            <td data-label="Action" class="py-2.5 text-right">
-                <button data-action="${asset.action}" data-value="${escapeHtml(asset.actionValue)}" class="text-amber-400 hover:underline">${escapeHtml(asset.actionLabel)}</button>
-            </td>
-        </tr>
+    document.getElementById('wallet-assets-rows').innerHTML = assets.map((asset, index) => `
+        <div class="list-row">
+            <div class="list-main">
+                <span class="coin ${asset.symbol === 'EUR' ? 'coin-EUR' : 'coin-' + escapeHtml(asset.symbol)}">${escapeHtml(asset.icon || '€')}</span>
+                <span><strong>${escapeHtml(asset.name)}</strong><small>${escapeHtml(fmtNumber(asset.balance, asset.digits))} ${escapeHtml(asset.symbol)} · ${escapeHtml(fmtNumber(share(asset), 1))} %</small></span>
+            </div>
+            <div class="list-end">
+                <strong>${escapeHtml(fmtMoney(asset.valueEur))}</strong>
+                <small><button data-action="${asset.action}" data-value="${escapeHtml(asset.actionValue)}" class="muted underline">${escapeHtml(asset.actionLabel)}</button></small>
+            </div>
+        </div>
     `).join('');
 
     const bar = document.getElementById('allocation-bar');
@@ -1150,28 +1343,6 @@ function renderWalletTab() {
     bar.querySelectorAll('[data-w]').forEach(segment => {
         segment.style.width = `${segment.dataset.w}%`;
     });
-
-    document.getElementById('wallet-assets-cards').innerHTML = assets.map(asset => `
-        <article class="wallet-asset-card">
-            <div class="wallet-asset-card__heading">
-                <span>${escapeHtml(asset.name)} (${escapeHtml(asset.symbol)})</span>
-                <span class="text-amber-400 font-mono">${escapeHtml(asset.symbol)}</span>
-            </div>
-            <div class="wallet-asset-card__metrics">
-                <div class="wallet-asset-card__metric">
-                    <span class="wallet-asset-card__label">Solde</span>
-                    <strong class="wallet-asset-card__value">${escapeHtml(fmtNumber(asset.balance, asset.digits))} ${escapeHtml(asset.symbol)}</strong>
-                </div>
-                <div class="wallet-asset-card__metric">
-                    <span class="wallet-asset-card__label">Valeur estimée</span>
-                    <strong class="wallet-asset-card__value">${escapeHtml(fmtMoney(asset.valueEur))}</strong>
-                </div>
-            </div>
-            <button data-action="${asset.action}" data-value="${escapeHtml(asset.actionValue)}" class="wallet-asset-card__action rounded bg-[#2b2f36] px-3 text-xs font-bold text-amber-400">
-                ${escapeHtml(asset.actionLabel)}
-            </button>
-        </article>
-    `).join('');
 }
 
 async function quickDeposit(amount) {
@@ -1213,21 +1384,20 @@ async function runIdorCheck() {
         const verdict = response.allowed ? 'AUTORISÉ' : 'BLOQUÉ';
         const text = `${response.requester.username} (${response.requester.role}) → portefeuille #${response.target_id} : ${verdict}`;
         result.innerText = text;
-        result.className = `text-[11px] font-mono ${response.allowed ? 'text-amber-400' : 'text-pro-green'}`;
+        result.className = `text-xs num ${response.allowed ? 'text-down' : 'text-up'}`;
         showToast(response.allowed ? 'Accès autorisé' : 'IDOR bloqué', text, response.allowed ? 'warning' : 'success');
         logSiemEvent(response.allowed ? 'IDOR_CHECK_ALLOWED' : 'IDOR_CHECK_BLOCKED', text);
     } catch (error) {
         result.innerText = error.message;
-        result.className = 'text-[11px] font-mono text-pro-red';
+        result.className = 'text-xs num text-down';
     }
 }
 
 function switchDbTable(tableName) {
     activeDbTable = tableName;
     document.querySelectorAll('#tab-database button[id^="db-tab-"]').forEach(button => {
-        button.className = 'px-3 py-1.5 rounded font-bold bg-[#0b0e11] text-gray-400 hover:text-white';
+        button.classList.toggle('is-active', button.id === `db-tab-${tableName}`);
     });
-    document.getElementById(`db-tab-${tableName}`).className = 'px-3 py-1.5 rounded font-bold bg-amber-500 text-black';
     renderDbInspector();
 }
 
@@ -1235,26 +1405,123 @@ function renderDbInspector() {
     const container = document.getElementById('db-table-output');
     const data = db[activeDbTable] || [];
     if (data.length === 0) {
-        container.innerHTML = '<span class="text-gray-500">Table vide.</span>';
+        container.innerHTML = '<span class="muted text-sm">Table vide.</span>';
         return;
     }
     const keys = Object.keys(data[0]);
     container.innerHTML = `
-        <table class="w-full text-left font-mono text-xs">
-            <thead>
-                <tr class="text-amber-400 border-b border-[#2b2f36] pb-2">
-                    ${keys.map(k => `<th class="p-2">${escapeHtml(k)}</th>`).join('')}
-                </tr>
-            </thead>
-            <tbody class="divide-y divide-[#2b2f36]/50 text-gray-300">
-                ${data.map(row => `
-                    <tr>
-                        ${keys.map(k => `<td class="p-2 whitespace-nowrap">${escapeHtml(String(row[k]))}</td>`).join('')}
-                    </tr>
-                `).join('')}
+        <table class="db-table">
+            <thead><tr>${keys.map(k => `<th>${escapeHtml(k)}</th>`).join('')}</tr></thead>
+            <tbody>
+                ${data.map(row => `<tr>${keys.map(k => `<td>${escapeHtml(String(row[k]))}</td>`).join('')}</tr>`).join('')}
             </tbody>
         </table>
     `;
+}
+
+// ==========================================
+// ADMINISTRATION : gestion des utilisateurs
+// ==========================================
+function renderAdminPanel() {
+    if (!db || currentUser?.role !== 'SUPERADMIN') return;
+    const users = db.users || [];
+    const wallets = new Map((db.wallets || []).map(wallet => [wallet.user_id, wallet]));
+    const transactions = db.transactions || [];
+    const fees = transactions.reduce((sum, tx) => sum + (Number(tx.fee) || 0), 0);
+    const volume = transactions.reduce((sum, tx) => sum + Number(tx.price) * Number(tx.quantity), 0);
+    const euro = value => `${value.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+    const stats = [
+        [users.length, 'Utilisateurs'],
+        [users.filter(user => user.role === 'SUPERADMIN').length, 'Administrateurs'],
+        [transactions.length, 'Transactions'],
+        [euro(volume), 'Volume échangé'],
+        [euro(fees), 'Frais perçus']
+    ];
+    document.getElementById('admin-stats').innerHTML = stats.map(([value, label]) =>
+        `<div class="admin-stat"><b>${escapeHtml(String(value))}</b><span>${escapeHtml(label)}</span></div>`).join('');
+    document.getElementById('admin-users-count').innerText = `${users.length} compte${users.length > 1 ? 's' : ''}`;
+
+    // Ne pas écraser une saisie en cours quand le flux temps réel rafraîchit la page.
+    const focused = document.activeElement;
+    if (focused && focused.matches && focused.matches('[data-balance-for]')) return;
+
+    document.getElementById('admin-users-output').innerHTML = `
+        <table class="admin-table">
+            <thead><tr><th>Utilisateur</th><th>E-mail</th><th>Rôle</th><th>Solde (EUR)</th><th>Créé le</th><th>Actions</th></tr></thead>
+            <tbody>${users.map(user => {
+                const self = user.id === currentUser.id;
+                const wallet = wallets.get(user.id);
+                const balance = wallet ? Number(wallet.balance_eur).toFixed(2) : '0.00';
+                const isAdmin = user.role === 'SUPERADMIN';
+                return `<tr>
+                    <td><div class="admin-user"><span class="avatar">${escapeHtml(user.username.slice(0, 1).toUpperCase())}</span>${escapeHtml(user.username)}${self ? ' <small class="muted">(vous)</small>' : ''}</div></td>
+                    <td>${escapeHtml(user.email)}</td>
+                    <td><span class="role-badge${isAdmin ? ' is-admin' : ''}">${isAdmin ? 'Admin' : 'Trader'}</span></td>
+                    <td><div class="admin-actions"><input type="number" min="0" step="0.01" value="${balance}" data-balance-for="${user.id}" aria-label="Solde de ${escapeHtml(user.username)}"><button class="btn btn-secondary btn-sm" data-action="adminSetBalance" data-value="${user.id}">Fixer</button></div></td>
+                    <td>${escapeHtml(String(user.created_at).slice(0, 10))}</td>
+                    <td><div class="admin-actions">
+                        <button class="btn btn-secondary btn-sm" data-action="adminToggleRole" data-value="${user.id}" ${self ? 'disabled' : ''}>${isAdmin ? 'Rétrograder' : 'Promouvoir'}</button>
+                        <button class="btn btn-secondary btn-sm" data-action="adminRevokeSessions" data-value="${user.id}">Déconnecter</button>
+                        <button class="btn btn-secondary btn-sm" data-action="adminResetPassword" data-value="${user.id}" ${self ? 'disabled' : ''}>Mot de passe</button>
+                        <button class="btn btn-danger btn-sm" data-action="adminDeleteUser" data-value="${user.id}" ${self ? 'disabled' : ''}>Supprimer</button>
+                    </div></td>
+                </tr>`;
+            }).join('')}</tbody>
+        </table>`;
+
+    const audit = (db.audit_logs || []).slice(0, 20);
+    document.getElementById('admin-audit-output').innerHTML = audit.length ? `
+        <table class="admin-table">
+            <thead><tr><th>Date</th><th>Événement</th><th>Détails</th></tr></thead>
+            <tbody>${audit.map(log => `<tr><td>${escapeHtml(String(log.timestamp).slice(0, 19))}</td><td>${escapeHtml(log.event)}</td><td>${escapeHtml(log.details)}</td></tr>`).join('')}</tbody>
+        </table>` : '<span class="muted text-sm">Aucun événement.</span>';
+}
+
+async function adminUserAction(userId, path, method, body, successMessage) {
+    try {
+        const state = await apiRequest(`/api/admin/users/${userId}${path ? '/' + path : ''}`, {
+            method,
+            body: method === 'DELETE' ? undefined : JSON.stringify(body)
+        });
+        applyAdminState(state);
+        renderAdminPanel();
+        showToast('Administration', successMessage, 'success');
+    } catch (error) {
+        showToast('Action refusée', error.message, 'error');
+    }
+}
+
+function adminSetBalance(userId) {
+    const input = document.querySelector(`[data-balance-for="${userId}"]`);
+    const amount = Number(input?.value);
+    if (!input || input.value === '' || !Number.isFinite(amount)) {
+        showToast('Solde invalide', 'Saisis un montant en euros.', 'error');
+        return;
+    }
+    adminUserAction(userId, 'balance', 'POST', { balance_eur: amount }, 'Solde mis à jour.');
+}
+
+function adminToggleRole(userId) {
+    const target = db.users.find(user => user.id === userId);
+    if (!target) return;
+    const role = target.role === 'SUPERADMIN' ? 'TRADER' : 'SUPERADMIN';
+    if (!window.confirm(`${role === 'SUPERADMIN' ? 'Promouvoir' : 'Rétrograder'} ${target.username} ?`)) return;
+    adminUserAction(userId, 'role', 'POST', { role }, 'Rôle modifié.');
+}
+
+function adminResetPassword(userId) {
+    const target = db.users.find(user => user.id === userId);
+    if (!target) return;
+    const password = window.prompt(`Nouveau mot de passe pour ${target.username} (12 caractères minimum). Ses sessions seront fermées.`);
+    if (!password) return;
+    adminUserAction(userId, 'password', 'POST', { new_password: password }, 'Mot de passe réinitialisé.');
+}
+
+function adminDeleteUser(userId) {
+    const target = db.users.find(user => user.id === userId);
+    if (!target) return;
+    if (!window.confirm(`Supprimer définitivement ${target.username}, son portefeuille et ses transactions ?`)) return;
+    adminUserAction(userId, '', 'DELETE', null, 'Compte supprimé.');
 }
 
 function exportDbJson() {
@@ -1293,12 +1560,12 @@ function toggleGlobalSecurityMode() {
     const simulationsAreOff = btn.innerText === 'SIMULATIONS INACTIVES';
     if (simulationsAreOff) {
         btn.innerText = 'SIMULATIONS ACTIVES';
-        btn.className = 'px-3 py-1 rounded text-xs font-bold bg-purple-600 text-white';
+        btn.className = 'btn btn-primary btn-sm';
         setAllVulns(true);
         showToast('Mode Cyber', 'Simulations pédagogiques activées ; les contrôles du serveur restent actifs.', 'warning');
     } else {
         btn.innerText = 'SIMULATIONS INACTIVES';
-        btn.className = 'px-3 py-1 rounded text-xs font-bold bg-emerald-600 text-white';
+        btn.className = 'btn btn-secondary btn-sm';
         setAllVulns(false);
         showToast('Mode Cyber', 'Simulations désactivées ; les protections du serveur restent actives.', 'info');
     }
@@ -1344,8 +1611,7 @@ function logSiemEvent(type, details) {
     const consoleEl = document.getElementById('cyber-siem-terminal');
     if (consoleEl) {
         const div = document.createElement('div');
-        div.className = 'border-b border-[#2b2f36]/40 pb-0.5';
-        div.innerHTML = `<span class="text-amber-400">[${escapeHtml(entry.timestamp)}]</span> <span class="text-purple-400 font-bold">${escapeHtml(entry.event)}</span>: ${escapeHtml(entry.details)}`;
+        div.innerHTML = `<span class="muted">[${escapeHtml(entry.timestamp)}]</span> <span class="text-purple font-bold">${escapeHtml(entry.event)}</span> ${escapeHtml(entry.details)}`;
         consoleEl.insertBefore(div, consoleEl.firstChild);
     }
 
@@ -1359,7 +1625,7 @@ function logSiemEvent(type, details) {
 }
 
 function clearAuditConsole() {
-    document.getElementById('cyber-siem-terminal').innerHTML = '<div class="text-gray-500">Console effacée.</div>';
+    document.getElementById('cyber-siem-terminal').innerHTML = '<div class="muted">Console effacée.</div>';
 }
 
 // ==========================================
@@ -1421,12 +1687,8 @@ function showAuthForm(formName) {
     const isLogin = formName !== 'register';
     document.getElementById('login-form').classList.toggle('hidden', !isLogin);
     document.getElementById('register-form').classList.toggle('hidden', isLogin);
-    document.getElementById('auth-login-tab').className = isLogin
-        ? 'rounded bg-amber-500 py-2 font-bold text-black'
-        : 'rounded bg-[#0b0e11] py-2 font-bold text-gray-300';
-    document.getElementById('auth-register-tab').className = isLogin
-        ? 'rounded bg-[#0b0e11] py-2 font-bold text-gray-300'
-        : 'rounded bg-amber-500 py-2 font-bold text-black';
+    document.getElementById('auth-login-tab').classList.toggle('is-active', isLogin);
+    document.getElementById('auth-register-tab').classList.toggle('is-active', !isLogin);
 }
 
 function closeAuthModal() {
@@ -1510,14 +1772,69 @@ function showToast(title, body, type = 'info') {
     document.getElementById('toast-title').innerText = title;
     document.getElementById('toast-body').innerText = body;
 
-    if (type === 'success') icon.className = 'text-pro-green text-base';
-    else if (type === 'error') icon.className = 'text-pro-red text-base';
-    else if (type === 'warning') icon.className = 'text-amber-400 text-base';
-    else icon.className = 'text-pro-blue text-base';
+    const kinds = {
+        success: ['text-up', 'fa-circle-check'],
+        error: ['text-down', 'fa-circle-xmark'],
+        warning: ['text-purple', 'fa-triangle-exclamation']
+    };
+    const [colorClass, iconName] = kinds[type] || ['text-blue', 'fa-circle-info'];
+    icon.className = `${colorClass} text-lg`;
+    icon.innerHTML = `<i class="fa-solid ${iconName}"></i>`;
 
-    toast.classList.remove('translate-y-20', 'opacity-0');
+    toast.classList.add('is-visible');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
-        toast.classList.add('translate-y-20', 'opacity-0');
-    }, 3500);
+    toastTimer = setTimeout(() => toast.classList.remove('is-visible'), 3500);
 }
+
+// ==========================================
+// ANIMATIONS AU DÉFILEMENT (façon Apple)
+// ==========================================
+(function initScrollAnimations() {
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const bar = document.createElement('div');
+    bar.className = 'scroll-progress';
+    document.body.appendChild(bar);
+    const topbar = document.querySelector('.topbar');
+
+    let ticking = false;
+    function onScroll() {
+        if (ticking) return;
+        ticking = true;
+        requestAnimationFrame(() => {
+            const max = document.documentElement.scrollHeight - window.innerHeight;
+            bar.style.setProperty('--scroll', max > 0 ? String(Math.min(1, window.scrollY / max)) : '0');
+            if (topbar) topbar.classList.toggle('is-scrolled', window.scrollY > 8);
+            ticking = false;
+        });
+    }
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+
+    if (reduced || !('IntersectionObserver' in window)) return;
+
+    const observer = new IntersectionObserver((entries) => {
+        const visible = entries.filter(entry => entry.isIntersecting)
+            .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        visible.forEach((entry, index) => {
+            const el = entry.target;
+            el.style.setProperty('--reveal-delay', `${Math.min(index, 5) * 90}ms`);
+            el.classList.add('in-view');
+            observer.unobserve(el);
+            // Libère la transition pour retrouver les effets de survol habituels.
+            setTimeout(() => {
+                el.classList.remove('reveal', 'in-view');
+                el.style.removeProperty('--reveal-delay');
+            }, 1400 + index * 90);
+        });
+    }, { threshold: 0.08, rootMargin: '0px 0px -6% 0px' });
+
+    function watch(root) {
+        root.querySelectorAll('.card, .tab-content:not(.trading-layout) > :first-child').forEach(el => {
+            if (el.dataset.revealed) return;
+            el.dataset.revealed = '1';
+            el.classList.add('reveal');
+            observer.observe(el);
+        });
+    }
+    watch(document);
+})();

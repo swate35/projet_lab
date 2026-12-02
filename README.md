@@ -6,6 +6,14 @@ Les cours sont fictifs et partagés par tous les comptes : ils sont stockés en 
 
 Les soldes et le trading sont en EUR (paires `ETH/EUR`, etc.). Le sélecteur de devise en haut de page (EUR, USD, USDT) ne change que l'affichage, avec des taux simulés (1 EUR = 1,08 USD = 1,08 USDT) : il n'y a plus de convertisseur. Les anciens soldes USDT/USD sont reportés sur le solde EUR au premier lancement.
 
+## Interface
+
+Le design suit une ligne sobre à la Apple / Trade Republic : thème sombre ou clair (bouton lune/soleil, mémorisé dans le navigateur, thème du système par défaut), grands chiffres, graphique en ligne ou en bougies, bandeau de cours défilant et barre de navigation en bas sur mobile. Les couleurs sont des variables CSS dans `styles.css`; après avoir changé des classes Tailwind, relance `npm run build:css`. Redémarre le serveur après une modification de `index.html` (les templates sont mis en cache).
+
+## Compte
+
+Un clic sur l'avatar (en haut à droite) ouvre la page Compte : photo de profil (envoyée, recadrée en carré 256 px dans le navigateur, vérifiée côté serveur par ses octets et limitée à 400 Ko), changement d'adresse e-mail et de mot de passe (mot de passe actuel exigé, essais limités, autres sessions déconnectées). Le logo est `logo.svg`.
+
 ## Temps réel
 
 Le navigateur ouvre un flux Server-Sent Events (`/api/stream`) : cours, dernières transactions de tous les clients, portefeuille et ordres du compte (et inspecteur de base pour l'admin) sont poussés dès qu'ils changent, deux fois par seconde au plus. Les bougies du graphique (1m, 5m, 15m, 1h) sont calculées par le serveur depuis l'historique de cours partagé (`/api/market/candles`). Si le flux se coupe, l'interface bascule sur un sondage `/api/market` toutes les 3 secondes et se reconnecte seule. Le carnet d'ordres est une profondeur simulée autour du cours, pas un vrai carnet.
@@ -71,28 +79,11 @@ gunicorn -k gthread -w 2 --threads 16 -b 127.0.0.1:8000 wsgi:app
 
 Place-la derrière un reverse proxy HTTPS (nginx, Caddy) qui envoie `X-Forwarded-For` et `X-Forwarded-Proto`, et définis `TRUSTED_PROXY_COUNT=1`. Sans cela, tous les clients partagent l'IP du proxy et les quotas de connexion deviennent globaux. Le flux temps réel garde une connexion ouverte par onglet : utilise des workers `gthread` comme ci-dessus et désactive la mise en tampon du proxy pour `/api/stream` (`proxy_buffering off;` avec nginx; l'application envoie déjà `X-Accel-Buffering: no`). Ne définis jamais `TRUSTED_PROXY_COUNT` si l'application est directement exposée : les en-têtes `X-Forwarded-*` seraient falsifiables.
 
-### VM de laboratoire accessible par adresse IP (HTTP)
+### Site sur ce PC, Wazuh sur 192.168.245.146
 
-Les consignes demandent un site joignable par l'adresse IP de la VM, sans nom de domaine ni certificat. Le site refuse par défaut les cookies non sécurisés : il faut donc accepter explicitement le HTTP clair, uniquement sur le réseau privé de la VM. Dans le `.env` de la VM :
+Le site tourne sur ce PC et se joint par son **adresse IP actuelle** (`http://<ip>:8000`, affichée par `deploy/windows/start-site.ps1`); le serveur Wazuh du groupe SIEM est **192.168.245.146**. Les consignes demandent un accès par adresse IP, sans nom de domaine ni certificat : le site refuse par défaut les cookies non sécurisés, il faut donc accepter explicitement le HTTP clair, uniquement sur le réseau privé du labo, avec `ALLOW_INSECURE_HTTP=1`, `COOKIE_SECURE=0` et `HOST=0.0.0.0` (modèle prêt à copier : `deploy/windows/apex.env.windows.example`). Les cookies de session restent `HttpOnly` et `SameSite=Strict`, mais circulent en clair.
 
-```dotenv
-APP_ENV=production
-ALLOW_INSECURE_HTTP=1
-COOKIE_SECURE=0
-HOST=0.0.0.0
-PORT=8000
-DATABASE_URL=postgresql://apex_user:mot_de_passe@127.0.0.1:5432/apexcrypto
-FLASK_SECRET_KEY=une_cle_aleatoire_de_64_caracteres
-```
-
-Puis, depuis le dossier du projet (le pare-feu de la VM doit autoriser le port 8000 pour le réseau du labo) :
-
-```bash
-python server.py create-admin
-gunicorn -k gthread -w 2 --threads 16 -b 0.0.0.0:8000 wsgi:app
-```
-
-Le site est alors disponible sur `http://ADRESSE_IP_DE_LA_VM:8000`. Les cookies de session restent `HttpOnly` et `SameSite=Strict`, mais circulent en clair : à ne faire que sur le réseau isolé du laboratoire. Chart.js et Font Awesome sont chargés depuis des CDN : les navigateurs qui consultent le site doivent avoir accès à Internet, sinon le graphique et les icônes ne s'affichent pas.
+Le dossier [`deploy/`](deploy/README.md) contient les scripts Windows (lancer le site, ouvrir le pare-feu, installer l'agent Wazuh vers 192.168.245.146), les règles pour le serveur Wazuh (`deploy/wazuh/apex_rules.xml`) et une variante Linux (systemd + gunicorn). L'agent lit le journal JSON `logs/siem.jsonl`. Chart.js et Font Awesome sont chargés depuis des CDN : les navigateurs qui consultent le site doivent avoir accès à Internet, sinon le graphique et les icônes ne s'affichent pas.
 
 ## Périmètre sécurité
 

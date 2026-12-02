@@ -1,0 +1,22 @@
+[Unit]
+Description=Apex (site crypto fictif du Labo Cyber)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=apex
+Group=apex
+WorkingDirectory=/opt/apex
+EnvironmentFile=/opt/apex/.env
+ExecStart=/opt/apex/venv/bin/gunicorn -k gthread -w 2 --threads 16 -b 0.0.0.0:8000 wsgi:app
+Restart=on-failure
+RestartSec=3
+# Durcissement léger
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/var/log/apex
+
+[Install]
+WantedBy=multi-user.target

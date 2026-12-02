@@ -63,6 +63,8 @@ HISTORY_FULL_RES_HOURS = 6
 HISTORY_RETENTION_DAYS = 7
 BACKFILL_MIN_ROWS = 1500
 INSECURE_LAB_HTTP = os.environ.get("ALLOW_INSECURE_HTTP", "0") == "1"
+AVATAR_MAX_BYTES = 400_000
+AVATAR_TYPES = {"image/png", "image/jpeg", "image/webp"}
 EUR_MIGRATION = "fold-fiat-balances-into-eur-v1"
 PASSWORD_ITERATIONS = 600_000
 LEGACY_PASSWORD_ITERATIONS = 260_000
@@ -358,6 +360,14 @@ def initialize_database():
                 ON auth_attempts (attempted_at)
             """,
             "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS fee DOUBLE PRECISION NOT NULL DEFAULT 0",
+            """
+            CREATE TABLE IF NOT EXISTS user_avatars (
+                user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                content_type VARCHAR(32) NOT NULL,
+                data BYTEA NOT NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """,
             """
             CREATE INDEX IF NOT EXISTS transactions_user_idx
                 ON transactions (user_id, id DESC)
@@ -1036,6 +1046,14 @@ def advance_market(connection):
     return True
 
 
+def read_avatar_version(connection, user_id):
+    row = connection.execute(
+        "SELECT EXTRACT(EPOCH FROM updated_at)::BIGINT AS version FROM user_avatars WHERE user_id = %s",
+        (user_id,),
+    ).fetchone()
+    return row["version"] if row else None
+
+
 def state_with_csrf(connection, user):
     return {
         **read_state(connection, user),
@@ -1043,7 +1061,7 @@ def state_with_csrf(connection, user):
         "fiat_rates": dict(DISPLAY_RATES),
         "base_currency": BASE_CURRENCY,
         "csrf_token": session["csrf_token"],
-        "current_user": user,
+        "current_user": {**user, "avatar_version": read_avatar_version(connection, user["id"])},
     }
 
 
@@ -1163,9 +1181,9 @@ def start_user_session(user):
 
 def login_response(user):
     start_user_session(user)
-    public_user = {key: value for key, value in user.items() if key != "auth_version"}
     with connect() as connection:
         state = state_with_csrf(connection, user)
+    public_user = {key: value for key, value in state["current_user"].items() if key != "auth_version"}
     state["current_user"] = public_user
     return jsonify(user=public_user, state=state)
 
@@ -1177,7 +1195,7 @@ def index():
 
 @app.get("/assets/<path:filename>")
 def asset(filename):
-    if filename not in {"app.js", "styles.css", "tailwind.css"}:
+    if filename not in {"app.js", "styles.css", "tailwind.css", "logo.svg"}:
         return "", 404
     return send_from_directory(ROOT, filename)
 
@@ -1637,6 +1655,265 @@ def api_state_update(user):
     )
     record_audit("ACCESS_DENIED", "Modification directe de l'état refusée.")
     return jsonify(error="La modification directe de la base est désactivée."), 403
+
+
+def detect_image_type(data):
+    """Type d'image d'après les octets (jamais d'après l'en-tête envoyé par le client)."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+@app.get("/api/account/avatar")
+def api_avatar_get():
+    user, error = require_user()
+    if error:
+        return error
+    with connect() as connection:
+        row = connection.execute(
+            "SELECT content_type, data FROM user_avatars WHERE user_id = %s", (user["id"],)
+        ).fetchone()
+    if row is None:
+        return jsonify(error="Aucune photo de profil."), 404
+    response = Response(bytes(row["data"]), mimetype=row["content_type"])
+    response.headers["Cache-Control"] = "private, max-age=3600"
+    response.headers["Content-Disposition"] = "inline"
+    return response
+
+
+@app.post("/api/account/avatar")
+@api_mutation
+def api_avatar_set(user):
+    data = request.get_data(cache=False)
+    if not data or len(data) > AVATAR_MAX_BYTES:
+        return jsonify(error="Image vide ou trop lourde (400 Ko maximum)."), 400
+    content_type = detect_image_type(data)
+    if content_type not in AVATAR_TYPES:
+        log_siem_event("REQUEST_REJECTED", "Photo de profil refusée : format non pris en charge.", user["id"])
+        return jsonify(error="Format d'image non pris en charge (PNG, JPEG ou WebP)."), 400
+    with connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO user_avatars (user_id, content_type, data, updated_at)
+            VALUES (%s, %s, %s, NOW())
+            ON CONFLICT (user_id) DO UPDATE
+            SET content_type = EXCLUDED.content_type, data = EXCLUDED.data, updated_at = NOW()
+            """,
+            (user["id"], content_type, data),
+        )
+        version = read_avatar_version(connection, user["id"])
+    log_siem_event("AVATAR_UPDATED", f"Photo de profil mise à jour ({len(data)} octets).", user["id"])
+    return jsonify(avatar_version=version)
+
+
+@app.delete("/api/account/avatar")
+@api_mutation
+def api_avatar_delete(user):
+    with connect() as connection:
+        connection.execute("DELETE FROM user_avatars WHERE user_id = %s", (user["id"],))
+    log_siem_event("AVATAR_REMOVED", "Photo de profil supprimée.", user["id"])
+    return jsonify(avatar_version=None)
+
+
+def check_current_password(connection, user, password):
+    """Vérifie le mot de passe actuel avec limitation des essais par (compte, IP)."""
+    if auth_rate_limit(connection, "account", user["username"], 5, 20, 15):
+        log_siem_event("RATE_LIMITED", "Trop d'essais de mot de passe sur le compte.", user["id"])
+        return "limited"
+    row = connection.execute(
+        "SELECT password_hash FROM users WHERE id = %s", (user["id"],)
+    ).fetchone()
+    valid = isinstance(password, str) and row is not None and verify_password(password, row["password_hash"])
+    record_auth_attempt(connection, "account", user["username"], valid)
+    return "ok" if valid else "invalid"
+
+
+@app.post("/api/account/email")
+@api_mutation
+def api_account_email(user):
+    try:
+        payload = read_json()
+        email = str(payload.get("email", "")).strip().lower()
+        if len(email) > 254 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            raise ValueError("Adresse e-mail invalide.")
+        with connect() as connection:
+            status = check_current_password(connection, user, payload.get("password"))
+            if status == "limited":
+                return jsonify(error="Trop de tentatives. Réessaie dans quelques minutes."), 429
+            if status == "invalid":
+                log_siem_event("ACCOUNT_CHANGE_FAILED", "Changement d'e-mail : mot de passe incorrect.", user["id"])
+                return jsonify(error="Mot de passe actuel incorrect."), 403
+            connection.execute("UPDATE users SET email = %s WHERE id = %s", (email, user["id"]))
+        log_siem_event("EMAIL_CHANGED", "Adresse e-mail modifiée.", user["id"])
+        record_audit("EMAIL_CHANGED", f"Utilisateur {user['id']} a changé son e-mail.")
+        return jsonify(email=email)
+    except psycopg.errors.UniqueViolation:
+        return jsonify(error="Cette adresse e-mail est déjà utilisée."), 409
+    except (ValueError, TypeError) as error:
+        return jsonify(error=str(error)), 400
+
+
+@app.post("/api/account/password")
+@api_mutation
+def api_account_password(user):
+    try:
+        payload = read_json()
+        new_password = payload.get("new_password")
+        validate_new_password(new_password, user["username"])
+        with connect() as connection:
+            status = check_current_password(connection, user, payload.get("current_password"))
+            if status == "limited":
+                return jsonify(error="Trop de tentatives. Réessaie dans quelques minutes."), 429
+            if status == "invalid":
+                log_siem_event("ACCOUNT_CHANGE_FAILED", "Changement de mot de passe : mot de passe actuel incorrect.", user["id"])
+                return jsonify(error="Mot de passe actuel incorrect."), 403
+            row = connection.execute(
+                "UPDATE users SET password_hash = %s, auth_version = auth_version + 1 WHERE id = %s RETURNING auth_version",
+                (hash_password(new_password), user["id"]),
+            ).fetchone()
+        # Les autres sessions sont révoquées ; celle-ci reste ouverte.
+        session["auth_version"] = row["auth_version"]
+        log_siem_event("PASSWORD_CHANGED", "Mot de passe modifié, autres sessions révoquées.", user["id"])
+        record_audit("PASSWORD_CHANGED", f"Utilisateur {user['id']} a changé son mot de passe.")
+        return jsonify(ok=True)
+    except (ValueError, TypeError) as error:
+        return jsonify(error=str(error)), 400
+
+
+def admin_mutation(view):
+    """Mutation réservée aux SUPERADMIN (CSRF, limitation, journal en cas de refus)."""
+
+    @wraps(view)
+    @api_mutation
+    def wrapped(user, *args, **kwargs):
+        if user["role"] != "SUPERADMIN":
+            log_siem_event("ACCESS_DENIED", f"Action d'administration refusée sur {request.path}.", user["id"])
+            record_audit("ACCESS_DENIED", f"Action d'administration refusée sur {request.path} (utilisateur {user['id']}).")
+            return jsonify(error="Accès réservé à l’administration."), 403
+        return view(user, *args, **kwargs)
+
+    return wrapped
+
+
+def admin_target(connection, target_id):
+    return connection.execute(
+        "SELECT id, username, role FROM users WHERE id = %s FOR UPDATE", (target_id,)
+    ).fetchone()
+
+
+def admin_done(connection, admin, event, details):
+    log_siem_event(event, details, admin["id"])
+    connection.execute("INSERT INTO audit_logs (event, details) VALUES (%s, %s)", (event, details[:2000]))
+    return jsonify(read_state(connection, admin))
+
+
+@app.post("/api/admin/users/<int:target_id>/role")
+@admin_mutation
+def api_admin_set_role(user, target_id):
+    try:
+        role = read_json().get("role")
+        if role not in ("TRADER", "SUPERADMIN"):
+            raise ValueError("Rôle invalide.")
+        with connect() as connection:
+            target = admin_target(connection, target_id)
+            if target is None:
+                return jsonify(error="Utilisateur introuvable."), 404
+            if target_id == user["id"]:
+                return jsonify(error="Tu ne peux pas modifier ton propre rôle."), 400
+            connection.execute(
+                "UPDATE users SET role = %s, auth_version = auth_version + 1 WHERE id = %s", (role, target_id)
+            )
+            return admin_done(
+                connection, user, "ADMIN_ROLE_CHANGED",
+                f"Rôle de {target['username']} (#{target_id}) : {target['role']} -> {role}.",
+            )
+    except (ValueError, TypeError) as error:
+        return jsonify(error=str(error)), 400
+
+
+@app.post("/api/admin/users/<int:target_id>/balance")
+@admin_mutation
+def api_admin_set_balance(user, target_id):
+    try:
+        amount = read_json().get("balance_eur")
+        if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not math.isfinite(amount):
+            raise ValueError("Montant invalide.")
+        if not 0 <= amount <= MAX_DEMO_BALANCE_EUR:
+            raise ValueError(f"Le solde doit être compris entre 0 et {MAX_DEMO_BALANCE_EUR:,} EUR.".replace(",", " "))
+        amount = round(float(amount), 2)
+        with connect() as connection:
+            target = admin_target(connection, target_id)
+            if target is None:
+                return jsonify(error="Utilisateur introuvable."), 404
+            connection.execute("UPDATE wallets SET balance_eur = %s WHERE user_id = %s", (amount, target_id))
+            return admin_done(
+                connection, user, "ADMIN_BALANCE_SET",
+                f"Solde de {target['username']} (#{target_id}) fixé à {amount:.2f} EUR.",
+            )
+    except (ValueError, TypeError) as error:
+        return jsonify(error=str(error)), 400
+
+
+@app.post("/api/admin/users/<int:target_id>/revoke-sessions")
+@admin_mutation
+def api_admin_revoke_sessions(user, target_id):
+    with connect() as connection:
+        target = admin_target(connection, target_id)
+        if target is None:
+            return jsonify(error="Utilisateur introuvable."), 404
+        connection.execute("UPDATE users SET auth_version = auth_version + 1 WHERE id = %s", (target_id,))
+        if target_id == user["id"]:
+            session["auth_version"] = connection.execute(
+                "SELECT auth_version FROM users WHERE id = %s", (target_id,)
+            ).fetchone()["auth_version"]
+        return admin_done(
+            connection, user, "ADMIN_SESSIONS_REVOKED",
+            f"Sessions de {target['username']} (#{target_id}) révoquées.",
+        )
+
+
+@app.post("/api/admin/users/<int:target_id>/password")
+@admin_mutation
+def api_admin_set_password(user, target_id):
+    try:
+        password = read_json().get("new_password")
+        with connect() as connection:
+            target = admin_target(connection, target_id)
+            if target is None:
+                return jsonify(error="Utilisateur introuvable."), 404
+            if target_id == user["id"]:
+                return jsonify(error="Utilise la page Compte pour ton propre mot de passe."), 400
+            validate_new_password(password, target["username"])
+            connection.execute(
+                "UPDATE users SET password_hash = %s, auth_version = auth_version + 1 WHERE id = %s",
+                (hash_password(password), target_id),
+            )
+            return admin_done(
+                connection, user, "ADMIN_PASSWORD_RESET",
+                f"Mot de passe de {target['username']} (#{target_id}) réinitialisé, sessions révoquées.",
+            )
+    except (ValueError, TypeError) as error:
+        return jsonify(error=str(error)), 400
+
+
+@app.delete("/api/admin/users/<int:target_id>")
+@admin_mutation
+def api_admin_delete_user(user, target_id):
+    with connect() as connection:
+        target = admin_target(connection, target_id)
+        if target is None:
+            return jsonify(error="Utilisateur introuvable."), 404
+        if target_id == user["id"]:
+            return jsonify(error="Tu ne peux pas supprimer ton propre compte."), 400
+        connection.execute("DELETE FROM users WHERE id = %s", (target_id,))
+        return admin_done(
+            connection, user, "ADMIN_USER_DELETED",
+            f"Compte {target['username']} (#{target_id}, {target['role']}) supprimé.",
+        )
 
 
 @app.errorhandler(404)

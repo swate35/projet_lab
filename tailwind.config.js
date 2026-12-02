@@ -1,20 +1,25 @@
 module.exports = {
-    darkMode: 'class',
+    darkMode: ['class', '[data-theme="dark"]'],
     content: ['./index.html', './app.js'],
     theme: {
         extend: {
+            // Toutes les couleurs viennent de variables CSS (styles.css) : thème clair/sombre.
             colors: {
-                pro: {
-                    bg: '#0b0e11',
-                    card: '#181a20',
-                    border: '#2b2f36',
-                    hover: '#202630',
-                    green: '#0ecb81',
-                    red: '#f6465d',
-                    amber: '#f0b90b',
-                    purple: '#a855f7',
-                    blue: '#1e80ff'
-                }
+                base: 'var(--bg)',
+                surface: 'var(--surface)',
+                surface2: 'var(--surface2)',
+                inset: 'var(--inset)',
+                line: 'var(--line)',
+                fg: 'var(--fg)',
+                fg2: 'var(--fg2)',
+                muted: 'var(--muted)',
+                faint: 'var(--faint)',
+                up: 'var(--up)',
+                down: 'var(--down)',
+                accent: 'var(--accent)',
+                onaccent: 'var(--onaccent)',
+                blue: 'var(--blue)',
+                purple: 'var(--purple)'
             }
         }
     }
