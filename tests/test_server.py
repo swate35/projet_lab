@@ -1,5 +1,6 @@
 import json
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import server
@@ -20,11 +21,26 @@ class FakeCursor:
 
 
 class FakeTradeConnection:
-    def __init__(self):
+    def __init__(self, last_tick_at=None, current_price=10.0):
         self.calls = []
+        self.last_tick_at = last_tick_at or datetime.now(timezone.utc)
+        self.last_pruned_at = datetime.now(timezone.utc)
+        self.current_price = current_price
 
     def execute(self, query, params=()):
+        query = query.strip()
         self.calls.append((query, params))
+        if query.startswith("SELECT last_tick_at"):
+            return FakeCursor(
+                {
+                    "last_tick_at": self.last_tick_at,
+                    "last_pruned_at": self.last_pruned_at,
+                }
+            )
+        if query.startswith("SELECT symbol, current_price FROM cryptos"):
+            return FakeCursor(rows=[{"symbol": "ETH", "current_price": self.current_price}])
+        if query.startswith("SELECT current_price FROM cryptos"):
+            return FakeCursor({"current_price": self.current_price})
         if "SELECT * FROM wallets" in query:
             return FakeCursor(
                 {
@@ -32,6 +48,8 @@ class FakeTradeConnection:
                     "balance_usdt": 1000.0,
                 }
             )
+        if query.startswith("UPDATE cryptos SET current_price"):
+            self.current_price = params[0]
         return FakeCursor()
 
 
@@ -120,6 +138,36 @@ class FakeRegistrationConnection:
 
     def execute(self, query, _params=()):
         query = query.strip()
+        if query.startswith("SELECT last_tick_at"):
+            now = datetime.now(timezone.utc)
+            return FakeCursor({"last_tick_at": now, "last_pruned_at": now})
+        if query.startswith("SELECT symbol, name, current_price FROM cryptos"):
+            rows = [
+                {"symbol": symbol, "name": name, "current_price": price}
+                for symbol, (name, price) in server.ASSET_PRICES.items()
+            ]
+            return FakeCursor(rows=rows)
+        if "CROSS JOIN LATERAL" in query:
+            now = datetime.now(timezone.utc)
+            rows = [
+                {"symbol": symbol, "price": price, "recorded_at": now}
+                for symbol, (_name, price) in server.ASSET_PRICES.items()
+            ]
+            return FakeCursor(rows=rows)
+        if query.startswith("SELECT symbol, MIN(price)"):
+            return FakeCursor(
+                rows=[
+                    {"symbol": symbol, "low_price": price, "high_price": price}
+                    for symbol, (_name, price) in server.ASSET_PRICES.items()
+                ]
+            )
+        if query.startswith("SELECT DISTINCT ON (symbol)"):
+            return FakeCursor(
+                rows=[
+                    {"symbol": symbol, "price": price}
+                    for symbol, (_name, price) in server.ASSET_PRICES.items()
+                ]
+            )
         if query.startswith("SELECT") and "COUNT(*) FILTER" in query:
             return FakeCursor({"identity_failures": 0, "ip_failures": 0})
         if query.startswith("INSERT INTO users"):
@@ -320,15 +368,54 @@ class ServerTests(unittest.TestCase):
             server.execute_demo_trade(
                 connection,
                 user,
-                {"pair": "ETH/USDT", "side": "BUY", "amount": 2, "price": 10},
+                {"pair": "ETH/USDT", "side": "BUY", "amount": 2, "price": 0.01},
             )
 
         updates = [params for query, params in connection.calls if query.startswith("UPDATE wallets")]
         self.assertEqual(len(updates), 1)
         self.assertEqual(updates[0][0], 980.0)
         self.assertEqual(json.loads(updates[0][1]), {"eth": 3.0})
-        self.assertTrue(any("INSERT INTO transactions" in query for query, _ in connection.calls))
+        transaction = next(
+            params for query, params in connection.calls
+            if query.startswith("INSERT INTO transactions")
+        )
+        self.assertEqual(transaction[4], 10.0)
+        self.assertGreater(connection.current_price, 10.0)
+        self.assertTrue(
+            any("INSERT INTO market_price_history" in query for query, _ in connection.calls)
+        )
         self.assertTrue(any("INSERT INTO audit_logs" in query for query, _ in connection.calls))
+
+    def test_demo_sale_lowers_the_shared_market_price(self):
+        connection = FakeTradeConnection()
+        user = {"id": 7, "username": "demo", "role": "TRADER"}
+        with patch.object(server, "log_siem_event"):
+            server.execute_demo_trade(
+                connection,
+                user,
+                {"pair": "ETH/USDT", "side": "SELL", "amount": 0.5},
+            )
+
+        updates = [params for query, params in connection.calls if query.startswith("UPDATE wallets")]
+        self.assertEqual(updates[0][0], 1005.0)
+        self.assertEqual(json.loads(updates[0][1]), {"eth": 0.5})
+        self.assertLess(connection.current_price, 10.0)
+
+    def test_market_tick_adds_a_shared_random_price_sample(self):
+        connection = FakeTradeConnection(
+            last_tick_at=datetime.now(timezone.utc) - timedelta(seconds=10)
+        )
+        with (
+            patch.object(server.random, "uniform", return_value=0.001),
+            patch.object(server.random, "random", return_value=0.5),
+        ):
+            updated = server.advance_market(connection)
+
+        self.assertTrue(updated)
+        self.assertGreater(connection.current_price, 10.0)
+        self.assertTrue(
+            any("INSERT INTO market_price_history" in query for query, _ in connection.calls)
+        )
 
     def test_registration_creates_a_session_and_demo_wallet(self):
         connection = FakeRegistrationConnection()
@@ -354,6 +441,8 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.get_json())
         self.assertEqual(response.json["user"]["username"], "carol")
         self.assertEqual(response.json["state"]["wallets"][0]["balance_usdt"], 10000.0)
+        self.assertEqual(len(response.json["state"]["market"]["assets"]), len(server.ASSET_PRICES))
+        self.assertTrue(response.json["state"]["market"]["assets"][0]["history"])
         self.assertTrue(response.json["state"]["csrf_token"])
         self.assertNotIn("auth_version", response.json["user"])
         self.assertNotIn("auth_version", response.json["state"]["current_user"])
@@ -379,6 +468,18 @@ class ServerTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json["error"], "Accès réservé à l’administration.")
+
+    def test_market_api_returns_shared_quotes_without_user_data(self):
+        user = {"id": 11, "username": "carol", "role": "TRADER"}
+        with (
+            patch.object(server, "require_user", return_value=(user, None)),
+            patch.object(server, "connect", return_value=FakeRegistrationConnection()),
+        ):
+            response = self.client.get("/api/market")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json["market"]["assets"]), len(server.ASSET_PRICES))
+        self.assertNotIn("user_id", response.json["market"]["assets"][0])
 
 
 if __name__ == "__main__":

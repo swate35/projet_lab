@@ -123,8 +123,8 @@
     </header>
 
     <!-- LIVE PAIR TICKER STATS BAR (24h Market Summary) -->
-    <section class="bg-[#181a20] border-b border-[#2b2f36] px-4 py-2 text-xs flex items-center justify-between overflow-x-auto whitespace-nowrap font-mono-pro">
-        <div class="flex items-center space-x-6 text-xs">
+    <section class="market-summary bg-[#181a20] border-b border-[#2b2f36] px-4 py-2 text-xs flex items-center justify-between overflow-x-auto whitespace-nowrap font-mono-pro">
+        <div class="market-summary-values flex items-center space-x-6 text-xs">
             <div>
                 <span class="text-gray-400">Prix Direct:</span>
                 <span id="stat-price" class="text-base font-bold text-pro-green ml-2">$0.00</span>
@@ -147,7 +147,7 @@
             </div>
         </div>
 
-        <div class="flex items-center space-x-2 text-[11px]">
+        <div class="market-summary-status flex items-center space-x-2 text-[11px]">
             <span class="inline-block w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
             <span class="text-gray-400">Système Spot Actif</span>
         </div>
@@ -351,15 +351,15 @@
                 </div>
 
                 <div class="overflow-x-auto">
-                    <table class="responsive-table w-full text-left text-xs font-mono-pro">
+                    <table class="market-table responsive-table w-full text-left text-xs font-mono-pro">
                         <thead>
                             <tr class="text-gray-500 border-b border-[#2b2f36] pb-2">
                                 <th class="p-3">Paire / Crypto</th>
                                 <th class="p-3">Dernier Prix</th>
                                 <th class="p-3">Variation 24h</th>
-                                <th class="p-3">Plus Haut 24h</th>
-                                <th class="p-3">Plus Bas 24h</th>
-                                <th class="p-3">Volume 24h (USDT)</th>
+                                <th class="market-mobile-extra p-3">Plus Haut 24h</th>
+                                <th class="market-mobile-extra p-3">Plus Bas 24h</th>
+                                <th class="market-mobile-extra p-3">Volume 24h (USDT)</th>
                                 <th class="p-3 text-right">Action</th>
                             </tr>
                         </thead>
@@ -434,8 +434,8 @@
                     <!-- Assets Table -->
                     <div class="bg-[#181a20] border border-[#2b2f36] rounded-lg p-4">
                         <h4 class="font-bold text-gray-300 text-xs mb-3">Répartition des Crypto-Actifs</h4>
-                        <div class="overflow-x-auto">
-                            <table class="responsive-table w-full text-left text-xs font-mono-pro">
+                        <div class="wallet-assets-table-wrap overflow-x-auto">
+                            <table class="wallet-assets-table responsive-table w-full text-left text-xs font-mono-pro">
                                 <thead>
                                     <tr class="text-gray-500 border-b border-[#2b2f36] pb-2">
                                         <th class="pb-2">Actif</th>
@@ -449,6 +449,7 @@
                                 </tbody>
                             </table>
                         </div>
+                        <div id="wallet-assets-cards" class="wallet-assets-cards" aria-label="Détail des actifs du portefeuille"></div>
                     </div>
                 </div>
             </div>

@@ -26,6 +26,10 @@
         let db;
         let currentUser;
         let tradingChart = null;
+        let marketRecentTrades = [];
+        let marketPollInterval = null;
+        let marketPollInFlight = false;
+        let marketPollFailed = false;
 
         const uiActions = {
             switchTab: value => switchTab(value),
@@ -84,8 +88,6 @@
         // ==========================================
         // 2. INITIALIZATION
         // ==========================================
-        let tickerInterval = null;
-
         window.addEventListener('load', initializeApp);
 
         async function initializeApp() {
@@ -107,6 +109,7 @@
 
         function initializeAuthenticatedApp() {
             renderHeaderUser();
+            applyMarketSnapshot(db.market);
             renderPairDropdownItems();
             selectPair('ETH');
             if (!tradingChart) initTradingChart();
@@ -116,8 +119,76 @@
             renderMarketsTable();
             renderWalletTab();
             renderDbInspector();
-            if (!tickerInterval) tickerInterval = setInterval(simulateMarketTicker, 2500);
+            if (!marketPollInterval) marketPollInterval = setInterval(refreshSharedMarket, 5000);
             logSiemEvent('EXCHANGE_READY', 'Moteur Spot ApexPro prêt.');
+        }
+
+        function applyMarketSnapshot(snapshot) {
+            if (!snapshot || !Array.isArray(snapshot.assets) || !Array.isArray(snapshot.recent_trades)) {
+                throw new Error('Données du marché partagées invalides.');
+            }
+
+            const assetsBySymbol = new Map(snapshot.assets.map(asset => [asset.symbol, asset]));
+            cryptos = cryptos.map(crypto => {
+                const asset = assetsBySymbol.get(crypto.id);
+                const price = Number(asset?.price);
+                const history = Array.isArray(asset?.history)
+                    ? asset.history.map(point => ({
+                        time: String(point.time),
+                        price: Number(point.price)
+                    })).filter(point => Number.isFinite(point.price) && point.price > 0)
+                    : [];
+
+                if (!asset || !Number.isFinite(price) || price <= 0 || history.length === 0) {
+                    throw new Error(`Cours partagé incomplet pour ${crypto.id}.`);
+                }
+
+                return {
+                    ...crypto,
+                    name: asset.name,
+                    price,
+                    change24h: Number(asset.change24h),
+                    high24h: Number(asset.high24h),
+                    low24h: Number(asset.low24h),
+                    volume24h: Number(asset.volume24h),
+                    history
+                };
+            });
+            marketRecentTrades = snapshot.recent_trades;
+
+            const active = cryptos.find(crypto => crypto.id === selectedPairId);
+            if (active) {
+                updateHeaderStats(active);
+                if (tradingChart) {
+                    tradingChart.data.labels = active.history.map(point => point.time);
+                    tradingChart.data.datasets[0].data = active.history.map(point => point.price);
+                    tradingChart.update('none');
+                }
+            }
+
+            renderPairDropdownItems();
+            renderMarketsTable();
+            renderLiveTradesStream();
+            renderOrderBook();
+            if (db && currentUser) renderWalletTab();
+            if (document.getElementById('order-amount-input')) calculateOrderSummary();
+        }
+
+        async function refreshSharedMarket() {
+            if (marketPollInFlight) return;
+            marketPollInFlight = true;
+            try {
+                const result = await apiRequest('/api/market');
+                applyMarketSnapshot(result.market);
+                marketPollFailed = false;
+            } catch (error) {
+                if (!marketPollFailed) {
+                    showToast('Actualisation du marché impossible', error.message, 'error');
+                }
+                marketPollFailed = true;
+            } finally {
+                marketPollInFlight = false;
+            }
         }
 
         function showPageLoader(title, message) {
@@ -170,6 +241,7 @@
             try {
                 db = await apiRequest('/api/reset', { method: 'POST', body: '{}' });
                 currentUser = db.users.find(user => user.id === currentUser.id);
+                applyMarketSnapshot(db.market);
                 renderHeaderUser();
                 renderUserOrdersHistory();
                 renderDbInspector();
@@ -293,7 +365,8 @@
             document.getElementById('pair-dropdown').classList.add('hidden');
             
             if (tradingChart) {
-                tradingChart.data.datasets[0].data = c.history;
+                tradingChart.data.labels = c.history.map(point => point.time);
+                tradingChart.data.datasets[0].data = c.history.map(point => point.price);
                 tradingChart.update();
             }
 
@@ -310,29 +383,6 @@
             document.getElementById('stat-volume').innerText = `$${(c.volume24h / 1000000).toFixed(2)}M`;
         }
 
-        function simulateMarketTicker() {
-            cryptos.forEach(c => {
-                const delta = (Math.random() - 0.495) * 0.008;
-                c.price = Math.max(0.001, c.price * (1 + delta));
-                c.history.shift();
-                c.history.push(c.price);
-            });
-
-            const active = cryptos.find(c => c.id === selectedPairId);
-            if (active) {
-                updateHeaderStats(active);
-                if (tradingChart) {
-                    tradingChart.data.datasets[0].data = active.history;
-                    tradingChart.update('none');
-                }
-            }
-
-            renderPairDropdownItems();
-            renderOrderBook();
-            renderLiveTradesStream();
-            calculateOrderSummary();
-        }
-
         // ==========================================
         // 5. CHART ENGINE (CHART.JS)
         // ==========================================
@@ -343,10 +393,10 @@
             tradingChart = new Chart(ctx, {
                 type: 'line',
                 data: {
-                    labels: ['12:00', '13:00', '14:00', '15:00', '16:00', '17:00'],
+                    labels: c ? c.history.map(point => point.time) : [],
                     datasets: [{
                         label: 'Prix Spot (USDT)',
-                        data: c ? c.history : [],
+                        data: c ? c.history.map(point => point.price) : [],
                         borderColor: '#0ecb81',
                         backgroundColor: 'rgba(14, 203, 129, 0.08)',
                         fill: true,
@@ -359,8 +409,17 @@
                     maintainAspectRatio: false,
                     plugins: { legend: { display: false } },
                     scales: {
-                        x: { grid: { color: '#2b2f36' }, ticks: { color: '#848e9c' } },
-                        y: { grid: { color: '#2b2f36' }, ticks: { color: '#848e9c' } }
+                        x: {
+                            grid: { color: '#2b2f36' },
+                            ticks: {
+                                color: '#848e9c',
+                                maxTicksLimit: window.innerWidth < 640 ? 4 : 8
+                            }
+                        },
+                        y: {
+                            grid: { color: '#2b2f36' },
+                            ticks: { color: '#848e9c', maxTicksLimit: 5 }
+                        }
                     }
                 }
             });
@@ -431,27 +490,24 @@
         }
 
         function renderLiveTradesStream() {
-            const c = cryptos.find(x => x.id === selectedPairId);
-            if (!c) return;
-
             const container = document.getElementById('live-market-trades');
-            const isBuy = Math.random() > 0.5;
-            const tradePrice = c.price * (1 + (Math.random() - 0.5) * 0.001);
-            const tradeSize = (Math.random() * 1.8 + 0.05).toFixed(3);
-            const timeStr = new Date().toLocaleTimeString();
+            const pair = `${selectedPairId}/USDT`;
+            const recentTrades = marketRecentTrades
+                .filter(trade => trade.pair === pair)
+                .slice(0, 8);
 
-            const row = document.createElement('div');
-            row.className = `grid grid-cols-3 text-[11px] ${isBuy ? 'text-pro-green' : 'text-pro-red'}`;
-            row.innerHTML = `
-                <span class="text-left">$${tradePrice.toFixed(2)}</span>
-                <span>${tradeSize} ${c.id}</span>
-                <span class="text-gray-500 text-right">${timeStr}</span>
-            `;
-
-            container.insertBefore(row, container.firstChild);
-            if (container.children.length > 8) {
-                container.removeChild(container.lastChild);
+            if (recentTrades.length === 0) {
+                container.innerHTML = '<div class="text-[11px] text-gray-500 text-center py-3">Aucune transaction récente sur cette paire</div>';
+                return;
             }
+
+            container.innerHTML = recentTrades.map(trade => `
+                <div class="grid grid-cols-3 text-[11px] ${trade.side === 'BUY' ? 'text-pro-green' : 'text-pro-red'}">
+                    <span class="text-left">$${Number(trade.price).toFixed(2)}</span>
+                    <span>${Number(trade.amount).toFixed(4)} ${escapeHtml(selectedPairId)}</span>
+                    <span class="text-gray-500 text-right">${escapeHtml(trade.timestamp)}</span>
+                </div>
+            `).join('');
         }
 
         // ==========================================
@@ -561,10 +617,10 @@
                         pair: `${c.id}/USDT`,
                         side: currentTradeSide,
                         amount,
-                        price: c.price,
                         note: finalNote
                     })
                 });
+                applyMarketSnapshot(db.market);
                 renderUserOrdersHistory();
                 renderWalletTab();
                 updateHeaderPortfolioBalance();
@@ -613,18 +669,18 @@
             const tbody = document.getElementById('markets-table-body');
             tbody.innerHTML = cryptos.map(c => `
                 <tr class="hover:bg-[#2b2f36]/40 cursor-pointer" data-action="openMarketPair" data-value="${c.id}">
-                    <td class="p-3 font-bold text-white flex items-center space-x-2">
+                    <td data-label="Paire / crypto" class="p-3 font-bold text-white flex items-center space-x-2">
                         <span class="text-amber-400 font-mono text-sm">${c.icon}</span>
                         <span>${c.name} (${c.id}/USDT)</span>
                     </td>
-                    <td class="p-3 text-white font-bold">$${c.price.toFixed(2)}</td>
-                    <td class="p-3 font-bold ${c.change24h >= 0 ? 'text-pro-green' : 'text-pro-red'}">
+                    <td data-label="Cours" class="p-3 text-white font-bold">$${c.price.toFixed(2)}</td>
+                    <td data-label="Variation 24h" class="p-3 font-bold ${c.change24h >= 0 ? 'text-pro-green' : 'text-pro-red'}">
                         ${c.change24h >= 0 ? '+' : ''}${c.change24h.toFixed(2)}%
                     </td>
-                    <td class="p-3 text-gray-300">$${c.high24h.toFixed(2)}</td>
-                    <td class="p-3 text-gray-300">$${c.low24h.toFixed(2)}</td>
-                    <td class="p-3 text-gray-300">$${(c.volume24h / 1000000).toFixed(2)}M</td>
-                    <td class="p-3 text-right">
+                    <td data-label="Plus haut 24h" class="market-mobile-extra p-3 text-gray-300">$${c.high24h.toFixed(2)}</td>
+                    <td data-label="Plus bas 24h" class="market-mobile-extra p-3 text-gray-300">$${c.low24h.toFixed(2)}</td>
+                    <td data-label="Volume 24h (USDT)" class="market-mobile-extra p-3 text-gray-300">$${(c.volume24h / 1000000).toFixed(2)}M</td>
+                    <td data-label="Action" class="p-3 text-right">
                         <button class="px-2.5 py-1 bg-amber-500 text-black font-bold rounded hover:bg-amber-400">Trade</button>
                     </td>
                 </tr>
@@ -653,6 +709,7 @@
                 document.getElementById('wallet-total-est').innerText = 'Accès refusé';
                 document.getElementById('wallet-pub-key-display').innerText = 'Portefeuille non accessible';
                 document.getElementById('wallet-assets-rows').innerHTML = '';
+                document.getElementById('wallet-assets-cards').innerHTML = '';
                 return;
             }
 
@@ -668,10 +725,10 @@
             const tbody = document.getElementById('wallet-assets-rows');
             let rowsHtml = `
                 <tr>
-                    <td class="py-2.5 font-bold text-white flex items-center"><span class="w-2 h-2 rounded-full bg-emerald-400 mr-2"></span>USDT (Tether)</td>
-                    <td class="py-2.5">${wallet.balance_usdt.toFixed(2)}</td>
-                    <td class="py-2.5 text-gray-300">$${wallet.balance_usdt.toFixed(2)}</td>
-                    <td class="py-2.5 text-right"><button data-action="quickDepositUSDT" data-value="500" class="text-amber-400 hover:underline">+ Dépôt</button></td>
+                    <td data-label="Actif" class="py-2.5 font-bold text-white flex items-center"><span class="w-2 h-2 rounded-full bg-emerald-400 mr-2"></span>USDT (Tether)</td>
+                    <td data-label="Solde" class="py-2.5">${wallet.balance_usdt.toFixed(2)}</td>
+                    <td data-label="Valeur" class="py-2.5 text-gray-300">$${wallet.balance_usdt.toFixed(2)}</td>
+                    <td data-label="Action" class="py-2.5 text-right"><button data-action="quickDepositUSDT" data-value="500" class="text-amber-400 hover:underline">+ Dépôt</button></td>
                 </tr>
             `;
 
@@ -680,10 +737,10 @@
                 const val = bal * c.price;
                 rowsHtml += `
                     <tr>
-                        <td class="py-2.5 font-bold text-white">${c.icon} ${c.name} (${c.id})</td>
-                        <td class="py-2.5">${bal.toFixed(4)}</td>
-                        <td class="py-2.5 text-gray-300">$${val.toFixed(2)}</td>
-                        <td class="py-2.5 text-right">
+                        <td data-label="Actif" class="py-2.5 font-bold text-white">${c.icon} ${c.name} (${c.id})</td>
+                        <td data-label="Solde" class="py-2.5">${bal.toFixed(4)}</td>
+                        <td data-label="Valeur" class="py-2.5 text-gray-300">$${val.toFixed(2)}</td>
+                        <td data-label="Action" class="py-2.5 text-right">
                             <button data-action="openMarketPair" data-value="${c.id}" class="text-purple-400 hover:underline">Trader</button>
                         </td>
                     </tr>
@@ -691,6 +748,48 @@
             });
 
             tbody.innerHTML = rowsHtml;
+
+            const walletAssets = [
+                {
+                    symbol: 'USDT',
+                    name: 'Tether',
+                    balance: wallet.balance_usdt.toFixed(2),
+                    value: wallet.balance_usdt.toFixed(2),
+                    action: 'quickDepositUSDT',
+                    actionValue: '500',
+                    actionLabel: '+ Dépôt simulé'
+                },
+                ...cryptos.map(crypto => ({
+                    symbol: crypto.id,
+                    name: crypto.name,
+                    balance: (wallet[crypto.id.toLowerCase()] || 0).toFixed(4),
+                    value: ((wallet[crypto.id.toLowerCase()] || 0) * crypto.price).toFixed(2),
+                    action: 'openMarketPair',
+                    actionValue: crypto.id,
+                    actionLabel: 'Trader'
+                }))
+            ];
+            document.getElementById('wallet-assets-cards').innerHTML = walletAssets.map(asset => `
+                <article class="wallet-asset-card">
+                    <div class="wallet-asset-card__heading">
+                        <span>${escapeHtml(asset.name)} (${escapeHtml(asset.symbol)})</span>
+                        <span class="text-amber-400 font-mono">${escapeHtml(asset.symbol)}</span>
+                    </div>
+                    <div class="wallet-asset-card__metrics">
+                        <div class="wallet-asset-card__metric">
+                            <span class="wallet-asset-card__label">Solde</span>
+                            <strong class="wallet-asset-card__value">${asset.balance} ${escapeHtml(asset.symbol)}</strong>
+                        </div>
+                        <div class="wallet-asset-card__metric">
+                            <span class="wallet-asset-card__label">Valeur estimée</span>
+                            <strong class="wallet-asset-card__value">${asset.value} USDT</strong>
+                        </div>
+                    </div>
+                    <button data-action="${asset.action}" data-value="${escapeHtml(asset.actionValue)}" class="wallet-asset-card__action rounded bg-[#2b2f36] px-3 text-xs font-bold text-amber-400">
+                        ${escapeHtml(asset.actionLabel)}
+                    </button>
+                </article>
+            `).join('');
         }
 
         async function quickDepositUSDT(amount) {
@@ -699,6 +798,7 @@
                     method: 'POST',
                     body: JSON.stringify({ amount })
                 });
+                applyMarketSnapshot(db.market);
                 renderWalletTab();
                 updateHeaderPortfolioBalance();
                 calculateOrderSummary();

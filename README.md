@@ -2,6 +2,8 @@
 
 Laboratoire pédagogique de cryptomonnaie fictive. Le serveur utilise Flask et PostgreSQL, et l'interface HTML/CSS/JavaScript est servie comme template Jinja. Soldes, transactions et adresses sont simulés : aucun fonds ni portefeuille blockchain réel n'est connecté.
 
+Les cours sont fictifs et partagés par tous les comptes. Les achats font légèrement monter le cours de l'actif et les ventes le font baisser; une variation aléatoire périodique, avec de rares mouvements plus marqués, simule les imprévus du marché. Les transactions sont valorisées avec le cours lu côté serveur, pas avec un prix fourni par le navigateur. Les dépôts de démonstration créditent uniquement des USDT et ne déplacent pas directement le cours.
+
 ## Lancement local
 
 Prérequis : Python 3 et un serveur PostgreSQL accessible.
