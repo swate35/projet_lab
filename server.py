@@ -9,6 +9,7 @@ import re
 import secrets
 import sys
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import wraps
 from getpass import getpass
 from pathlib import Path
@@ -44,6 +45,17 @@ ASSET_PRICES = {
     "NEAR": ("NEAR Protocol", 6.80),
     "RNDR": ("Render", 9.15),
 }
+FIAT_USDT_RATES = {
+    "USDT": Decimal("1"),
+    "USD": Decimal("1"),
+    "EUR": Decimal("1.08"),
+}
+FIAT_BALANCE_COLUMNS = {
+    "USDT": "balance_usdt",
+    "EUR": "balance_eur",
+    "USD": "balance_usd",
+}
+CURRENCY_CENT = Decimal("0.01")
 PASSWORD_ITERATIONS = 260_000
 SESSION_TTL = 60 * 60
 MARKET_TICK_INTERVAL_SECONDS = 5
@@ -176,9 +188,23 @@ def initialize_database():
                 user_id BIGINT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
                 balance_usdt DOUBLE PRECISION NOT NULL DEFAULT 10000
                     CHECK (balance_usdt >= 0),
+                balance_eur DOUBLE PRECISION NOT NULL DEFAULT 0
+                    CHECK (balance_eur >= 0),
+                balance_usd DOUBLE PRECISION NOT NULL DEFAULT 0
+                    CHECK (balance_usd >= 0),
                 assets_json TEXT NOT NULL DEFAULT '{}',
                 pub_key TEXT NOT NULL
             );
+            """,
+            """
+            ALTER TABLE wallets
+                ADD COLUMN IF NOT EXISTS balance_eur DOUBLE PRECISION NOT NULL DEFAULT 0
+                    CHECK (balance_eur >= 0)
+            """,
+            """
+            ALTER TABLE wallets
+                ADD COLUMN IF NOT EXISTS balance_usd DOUBLE PRECISION NOT NULL DEFAULT 0
+                    CHECK (balance_usd >= 0)
             """,
             """
             CREATE TABLE IF NOT EXISTS cryptos (
@@ -756,6 +782,7 @@ def state_with_csrf(connection, user):
     return {
         **read_state(connection, user),
         "market": read_market(connection),
+        "fiat_rates": {currency: float(rate) for currency, rate in FIAT_USDT_RATES.items()},
         "csrf_token": session["csrf_token"],
         "current_user": user,
     }
@@ -857,6 +884,83 @@ def execute_demo_deposit(connection, user, amount):
     connection.execute(
         "INSERT INTO audit_logs (event, details) VALUES (%s, %s)",
         ("DEMO_DEPOSIT", details),
+    )
+    return details
+
+
+def execute_demo_conversion(connection, user, payload):
+    source = str(payload.get("from_currency", "")).upper()
+    target = str(payload.get("to_currency", "")).upper()
+    if source not in FIAT_USDT_RATES or target not in FIAT_USDT_RATES or source == target:
+        raise ValueError("Choisis deux devises différentes parmi USDT, EUR et USD.")
+
+    raw_amount = payload.get("amount")
+    if (
+        isinstance(raw_amount, bool)
+        or not isinstance(raw_amount, (int, float))
+        or not math.isfinite(raw_amount)
+    ):
+        raise ValueError("Montant de conversion invalide.")
+    try:
+        amount = Decimal(str(raw_amount))
+        if (
+            amount <= 0
+            or amount > Decimal("1000000000")
+            or amount.quantize(CURRENCY_CENT) != amount
+        ):
+            raise ValueError("Le montant doit être positif et limité à deux décimales.")
+    except InvalidOperation as error:
+        raise ValueError("Montant de conversion invalide.") from error
+
+    wallet = connection.execute(
+        """
+        SELECT balance_usdt, balance_eur, balance_usd
+        FROM wallets
+        WHERE user_id = %s
+        FOR UPDATE
+        """,
+        (user["id"],),
+    ).fetchone()
+    if wallet is None:
+        raise ValueError("Portefeuille introuvable.")
+
+    source_balance = Decimal(str(wallet[FIAT_BALANCE_COLUMNS[source]]))
+    if amount > source_balance:
+        raise ValueError(f"Solde {source} insuffisant.")
+
+    converted_amount = (
+        amount * FIAT_USDT_RATES[source] / FIAT_USDT_RATES[target]
+    ).quantize(CURRENCY_CENT, rounding=ROUND_HALF_UP)
+    balances = {
+        currency: Decimal(str(wallet[column]))
+        for currency, column in FIAT_BALANCE_COLUMNS.items()
+    }
+    balances[source] -= amount
+    balances[target] += converted_amount
+    cursor = connection.execute(
+        """
+        UPDATE wallets
+        SET balance_usdt = %s, balance_eur = %s, balance_usd = %s
+        WHERE user_id = %s
+        """,
+        (
+            float(balances["USDT"]),
+            float(balances["EUR"]),
+            float(balances["USD"]),
+            user["id"],
+        ),
+    )
+    if cursor.rowcount != 1:
+        raise ValueError("Portefeuille introuvable.")
+
+    rate = FIAT_USDT_RATES[source] / FIAT_USDT_RATES[target]
+    details = (
+        f"Conversion fictive de {amount:.2f} {source} en "
+        f"{converted_amount:.2f} {target} (taux simulé : {rate:.4f})"
+    )
+    connection.execute(
+        "INSERT INTO audit_logs (event, details) VALUES (%s, %s)",
+        ("DEMO_CURRENCY_CONVERTED", details),
     )
     return details
 
@@ -1098,6 +1202,29 @@ def api_demo_deposit(user):
         app.logger.exception("Erreur PostgreSQL pendant un dépôt")
         log_siem_event("APPLICATION_ERROR", "Erreur PostgreSQL pendant un dépôt", user["id"])
         return jsonify(error="Erreur lors de l'enregistrement du dépôt."), 500
+
+
+@app.post("/api/demo/convert")
+@api_mutation
+def api_demo_convert(user):
+    try:
+        payload = read_json()
+        with connect() as connection:
+            details = execute_demo_conversion(connection, user, payload)
+            state = state_with_csrf(connection, user)
+        log_siem_event("DEMO_CURRENCY_CONVERTED", details, user["id"])
+        return jsonify(state)
+    except (ValueError, TypeError) as error:
+        log_siem_event("CURRENCY_CONVERSION_REJECTED", str(error), user["id"])
+        return jsonify(error=str(error)), 400
+    except psycopg.Error:
+        app.logger.exception("Erreur PostgreSQL pendant une conversion de devises")
+        log_siem_event(
+            "APPLICATION_ERROR",
+            "Erreur PostgreSQL pendant une conversion de devises",
+            user["id"],
+        )
+        return jsonify(error="Erreur lors de l'enregistrement de la conversion."), 500
 
 
 @app.post("/api/reset")

@@ -4,6 +4,8 @@ Laboratoire pédagogique de cryptomonnaie fictive. Le serveur utilise Flask et P
 
 Les cours sont fictifs et partagés par tous les comptes. Les achats font légèrement monter le cours de l'actif et les ventes le font baisser; une variation aléatoire périodique, avec de rares mouvements plus marqués, simule les imprévus du marché. Les transactions sont valorisées avec le cours lu côté serveur, pas avec un prix fourni par le navigateur. Les dépôts de démonstration créditent uniquement des USDT et ne déplacent pas directement le cours.
 
+Le portefeuille permet également de convertir les soldes fictifs entre USDT, EUR et USD. Les taux sont simulés par l'application (1 EUR = 1,08 USDT et 1 USD = 1 USDT) et ne correspondent pas à des cours de change réels. Le trading des cryptomonnaies reste coté en USDT.
+
 ## Lancement local
 
 Prérequis : Python 3 et un serveur PostgreSQL accessible.

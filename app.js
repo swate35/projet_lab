@@ -46,6 +46,8 @@
                 switchTab('trading');
             },
             quickDepositUSDT: value => quickDepositUSDT(Number(value)),
+            prefillConversion: value => prefillConversion(value),
+            convertDemoCurrency: () => convertDemoCurrency(),
             testIdorWalletAccess: () => testIdorWalletAccess(),
             switchDbTable: value => switchDbTable(value),
             exportDbJson: () => exportDbJson(),
@@ -75,6 +77,7 @@
         });
         document.addEventListener('input', event => {
             if (event.target.dataset.inputAction === 'calculateOrderSummary') calculateOrderSummary();
+            if (event.target.matches('#conversion-amount')) updateConversionPreview();
         });
         document.addEventListener('keyup', event => {
             if (event.target.dataset.keyupAction === 'filterMarketTable') filterMarketTable();
@@ -83,6 +86,7 @@
             if (event.target.dataset.changeAction === 'toggleIndividualVuln') {
                 toggleIndividualVuln(event.target.dataset.vuln, event.target.checked);
             }
+            if (event.target.matches('#conversion-from, #conversion-to')) updateConversionPreview();
         });
 
         // ==========================================
@@ -170,7 +174,10 @@
             renderMarketsTable();
             renderLiveTradesStream();
             renderOrderBook();
-            if (db && currentUser) renderWalletTab();
+            if (db && currentUser) {
+                renderWalletTab();
+                updateHeaderPortfolioBalance();
+            }
             if (document.getElementById('order-amount-input')) calculateOrderSummary();
         }
 
@@ -318,13 +325,19 @@
             const wallet = db.wallets.find(w => w.user_id === currentUser.id);
             if (!wallet) return;
 
-            let total = wallet.balance_usdt;
-            cryptos.forEach(c => {
-                const bal = wallet[c.id.toLowerCase()] || 0;
-                total += bal * c.price;
-            });
-
+            const total = walletTotalInUsdt(wallet);
             document.getElementById('header-portfolio-balance').innerText = `$${total.toLocaleString(undefined, {minimumFractionDigits: 2})} USDT`;
+        }
+
+        function walletTotalInUsdt(wallet) {
+            const rates = db.fiat_rates;
+            let total = wallet.balance_usdt
+                + wallet.balance_eur * rates.EUR
+                + wallet.balance_usd * rates.USD;
+            cryptos.forEach(crypto => {
+                total += (wallet[crypto.id.toLowerCase()] || 0) * crypto.price;
+            });
+            return total;
         }
 
         // ==========================================
@@ -713,11 +726,7 @@
                 return;
             }
 
-            let totalEst = wallet.balance_usdt;
-            cryptos.forEach(c => {
-                const bal = wallet[c.id.toLowerCase()] || 0;
-                totalEst += bal * c.price;
-            });
+            const totalEst = walletTotalInUsdt(wallet);
 
             document.getElementById('wallet-total-est').innerText = `$${totalEst.toLocaleString(undefined, {minimumFractionDigits: 2})}`;
             document.getElementById('wallet-pub-key-display').innerText = wallet.pub_key;
@@ -728,9 +737,29 @@
                     <td data-label="Actif" class="py-2.5 font-bold text-white flex items-center"><span class="w-2 h-2 rounded-full bg-emerald-400 mr-2"></span>USDT (Tether)</td>
                     <td data-label="Solde" class="py-2.5">${wallet.balance_usdt.toFixed(2)}</td>
                     <td data-label="Valeur" class="py-2.5 text-gray-300">$${wallet.balance_usdt.toFixed(2)}</td>
-                    <td data-label="Action" class="py-2.5 text-right"><button data-action="quickDepositUSDT" data-value="500" class="text-amber-400 hover:underline">+ Dépôt</button></td>
+                    <td data-label="Action" class="py-2.5 text-right space-x-2">
+                        <button data-action="quickDepositUSDT" data-value="500" class="text-amber-400 hover:underline">+ Dépôt</button>
+                        <button data-action="prefillConversion" data-value="USDT" class="text-amber-400 hover:underline">Convertir</button>
+                    </td>
                 </tr>
             `;
+
+            const fiatAssets = [
+                { symbol: 'EUR', name: 'Euro', balance: wallet.balance_eur, rate: db.fiat_rates.EUR },
+                { symbol: 'USD', name: 'Dollar américain', balance: wallet.balance_usd, rate: db.fiat_rates.USD }
+            ];
+            fiatAssets.forEach(asset => {
+                rowsHtml += `
+                    <tr>
+                        <td data-label="Actif" class="py-2.5 font-bold text-white">${escapeHtml(asset.name)} (${asset.symbol})</td>
+                        <td data-label="Solde" class="py-2.5">${asset.balance.toFixed(2)} ${asset.symbol}</td>
+                        <td data-label="Valeur estimée (USDT)" class="py-2.5 text-gray-300">${(asset.balance * asset.rate).toFixed(2)} USDT</td>
+                        <td data-label="Action" class="py-2.5 text-right">
+                            <button data-action="prefillConversion" data-value="${asset.symbol}" class="text-amber-400 hover:underline">Convertir</button>
+                        </td>
+                    </tr>
+                `;
+            });
 
             cryptos.forEach(c => {
                 const bal = wallet[c.id.toLowerCase()] || 0;
@@ -755,15 +784,27 @@
                     name: 'Tether',
                     balance: wallet.balance_usdt.toFixed(2),
                     value: wallet.balance_usdt.toFixed(2),
-                    action: 'quickDepositUSDT',
-                    actionValue: '500',
-                    actionLabel: '+ Dépôt simulé'
+                    valueUnit: 'USDT',
+                    action: 'prefillConversion',
+                    actionValue: 'USDT',
+                    actionLabel: 'Convertir'
                 },
+                ...fiatAssets.map(asset => ({
+                    symbol: asset.symbol,
+                    name: asset.name,
+                    balance: asset.balance.toFixed(2),
+                    value: (asset.balance * asset.rate).toFixed(2),
+                    valueUnit: 'USDT',
+                    action: 'prefillConversion',
+                    actionValue: asset.symbol,
+                    actionLabel: 'Convertir'
+                })),
                 ...cryptos.map(crypto => ({
                     symbol: crypto.id,
                     name: crypto.name,
                     balance: (wallet[crypto.id.toLowerCase()] || 0).toFixed(4),
                     value: ((wallet[crypto.id.toLowerCase()] || 0) * crypto.price).toFixed(2),
+                    valueUnit: 'USDT',
                     action: 'openMarketPair',
                     actionValue: crypto.id,
                     actionLabel: 'Trader'
@@ -782,7 +823,7 @@
                         </div>
                         <div class="wallet-asset-card__metric">
                             <span class="wallet-asset-card__label">Valeur estimée</span>
-                            <strong class="wallet-asset-card__value">${asset.value} USDT</strong>
+                            <strong class="wallet-asset-card__value">${asset.value} ${escapeHtml(asset.valueUnit)}</strong>
                         </div>
                     </div>
                     <button data-action="${asset.action}" data-value="${escapeHtml(asset.actionValue)}" class="wallet-asset-card__action rounded bg-[#2b2f36] px-3 text-xs font-bold text-amber-400">
@@ -790,6 +831,78 @@
                     </button>
                 </article>
             `).join('');
+            updateConversionPreview();
+        }
+
+        function updateConversionPreview() {
+            const from = document.getElementById('conversion-from');
+            const to = document.getElementById('conversion-to');
+            const amountInput = document.getElementById('conversion-amount');
+            if (!from || !to || !amountInput || !db?.fiat_rates) return;
+
+            const wallet = db.wallets.find(w => w.user_id === currentUser.id);
+            if (!wallet) return;
+            const source = from.value;
+            const target = to.value;
+            const rates = db.fiat_rates;
+            const amount = Number(amountInput.value);
+            const balanceField = {
+                USDT: 'balance_usdt',
+                EUR: 'balance_eur',
+                USD: 'balance_usd'
+            }[source];
+            const available = wallet[balanceField];
+            const sourceRate = rates[source];
+            const targetRate = rates[target];
+            const preview = amount * sourceRate / targetRate;
+            const cents = amount * 100;
+            const valid = source !== target
+                && Number.isFinite(amount)
+                && amount >= 0.01
+                && Math.abs(cents - Math.round(cents)) < 1e-8
+                && amount <= available;
+
+            document.getElementById('conversion-available').innerText = `${available.toFixed(2)} ${source}`;
+            document.getElementById('conversion-rate').innerText =
+                `Taux simulé : 1 ${source} = ${(sourceRate / targetRate).toFixed(4)} ${target}`;
+            document.getElementById('conversion-preview').innerText =
+                `${Number.isFinite(preview) ? preview.toFixed(2) : '0.00'} ${target}`;
+            document.getElementById('conversion-submit').disabled = !valid;
+        }
+
+        function prefillConversion(source) {
+            const from = document.getElementById('conversion-from');
+            const to = document.getElementById('conversion-to');
+            from.value = source;
+            to.value = source === 'USDT' ? 'EUR' : 'USDT';
+            updateConversionPreview();
+            document.getElementById('conversion-amount').focus();
+        }
+
+        async function convertDemoCurrency() {
+            const from = document.getElementById('conversion-from').value;
+            const to = document.getElementById('conversion-to').value;
+            const amount = Number(document.getElementById('conversion-amount').value);
+            try {
+                db = await apiRequest('/api/demo/convert', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        from_currency: from,
+                        to_currency: to,
+                        amount
+                    })
+                });
+                applyMarketSnapshot(db.market);
+                updateHeaderPortfolioBalance();
+                calculateOrderSummary();
+                showToast(
+                    'Conversion simulée',
+                    `${amount.toFixed(2)} ${from} convertis en ${to}.`,
+                    'success'
+                );
+            } catch (error) {
+                showToast('Erreur de conversion', error.message, 'error');
+            }
         }
 
         async function quickDepositUSDT(amount) {

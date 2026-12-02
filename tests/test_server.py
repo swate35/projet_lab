@@ -53,6 +53,35 @@ class FakeTradeConnection:
         return FakeCursor()
 
 
+class FakeConversionConnection:
+    def __init__(self):
+        self.calls = []
+        self.wallet = {
+            "balance_usdt": 100.0,
+            "balance_eur": 10.0,
+            "balance_usd": 25.0,
+        }
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, _exc_type, _exc, _traceback):
+        return False
+
+    def execute(self, query, params=()):
+        query = query.strip()
+        self.calls.append((query, params))
+        if query.startswith("SELECT balance_usdt, balance_eur, balance_usd"):
+            return FakeCursor(dict(self.wallet))
+        if query.startswith("UPDATE wallets") and "SET balance_usdt" in query:
+            self.wallet.update(
+                balance_usdt=params[0],
+                balance_eur=params[1],
+                balance_usd=params[2],
+            )
+        return FakeCursor()
+
+
 class FakeRateLimitConnection:
     def __init__(self, identity_failures, ip_failures):
         self.failures = {
@@ -126,6 +155,8 @@ class FakeRegistrationConnection:
             "id": 22,
             "user_id": 11,
             "balance_usdt": 10000.0,
+            "balance_eur": 0.0,
+            "balance_usd": 0.0,
             "assets_json": json.dumps({asset: 0 for asset in server.ASSETS}),
             "pub_key": "SIM-DEMO-test",
         }
@@ -401,6 +432,64 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(json.loads(updates[0][1]), {"eth": 0.5})
         self.assertLess(connection.current_price, 10.0)
 
+    def test_demo_currency_conversion_uses_simulated_rates_and_updates_balances(self):
+        connection = FakeConversionConnection()
+        user = {"id": 7, "username": "demo", "role": "TRADER"}
+        details = server.execute_demo_conversion(
+            connection,
+            user,
+            {"from_currency": "USDT", "to_currency": "EUR", "amount": 25},
+        )
+
+        self.assertEqual(connection.wallet["balance_usdt"], 75.0)
+        self.assertEqual(connection.wallet["balance_eur"], 33.15)
+        self.assertEqual(connection.wallet["balance_usd"], 25.0)
+        self.assertIn("25.00 USDT en 23.15 EUR", details)
+        self.assertTrue(
+            any("DEMO_CURRENCY_CONVERTED" in params for _, params in connection.calls)
+        )
+
+    def test_demo_currency_conversion_rejects_insufficient_balance(self):
+        connection = FakeConversionConnection()
+        with self.assertRaisesRegex(ValueError, "Solde USDT insuffisant"):
+            server.execute_demo_conversion(
+                connection,
+                {"id": 7},
+                {"from_currency": "USDT", "to_currency": "EUR", "amount": 101},
+            )
+
+        self.assertFalse(any(query.startswith("UPDATE wallets") for query, _ in connection.calls))
+
+    def test_demo_currency_conversion_rejects_same_currency_and_fractional_cents(self):
+        for payload in (
+            {"from_currency": "EUR", "to_currency": "EUR", "amount": 1},
+            {"from_currency": "EUR", "to_currency": "USD", "amount": 1.001},
+        ):
+            with self.subTest(payload=payload):
+                with self.assertRaises(ValueError):
+                    server.execute_demo_conversion(FakeConversionConnection(), {"id": 7}, payload)
+
+    def test_demo_currency_conversion_api_requires_csrf_and_returns_updated_state(self):
+        user = {"id": 7, "username": "demo", "role": "TRADER"}
+        connection = FakeConversionConnection()
+        with self.client.session_transaction() as browser_session:
+            browser_session["csrf_token"] = "test-csrf-token"
+        with (
+            patch.object(server, "require_user", return_value=(user, None)),
+            patch.object(server, "connect", return_value=connection),
+            patch.object(server, "state_with_csrf", return_value={"wallets": []}),
+            patch.object(server, "log_siem_event"),
+        ):
+            response = self.client.post(
+                "/api/demo/convert",
+                json={"from_currency": "USDT", "to_currency": "EUR", "amount": 25},
+                headers={"X-CSRF-Token": "test-csrf-token"},
+            )
+
+        self.assertEqual(response.status_code, 200, response.get_json())
+        self.assertEqual(response.json, {"wallets": []})
+        self.assertEqual(connection.wallet["balance_eur"], 33.15)
+
     def test_market_tick_adds_a_shared_random_price_sample(self):
         connection = FakeTradeConnection(
             last_tick_at=datetime.now(timezone.utc) - timedelta(seconds=10)
@@ -441,6 +530,9 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.get_json())
         self.assertEqual(response.json["user"]["username"], "carol")
         self.assertEqual(response.json["state"]["wallets"][0]["balance_usdt"], 10000.0)
+        self.assertEqual(response.json["state"]["wallets"][0]["balance_eur"], 0.0)
+        self.assertEqual(response.json["state"]["wallets"][0]["balance_usd"], 0.0)
+        self.assertEqual(response.json["state"]["fiat_rates"]["EUR"], 1.08)
         self.assertEqual(len(response.json["state"]["market"]["assets"]), len(server.ASSET_PRICES))
         self.assertTrue(response.json["state"]["market"]["assets"][0]["history"])
         self.assertTrue(response.json["state"]["csrf_token"])
