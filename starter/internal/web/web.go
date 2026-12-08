@@ -126,17 +126,36 @@ func (a *App) snapshot(w http.ResponseWriter, r *http.Request) (*catalog.Snapsho
 	return snap, stale, true
 }
 
-func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
-
 func (a *App) index(w http.ResponseWriter, r *http.Request) {
 	snap, stale, ok := a.snapshot(w, r)
 	if !ok {
 		return
 	}
 	q := r.URL.Query()
+	debutMin, debutMax := 0, 0
+	if value := q.Get("debut_min"); value != "" {
+		var err error
+		debutMin, err = strconv.Atoi(value)
+		if err != nil || debutMin < 0 {
+			a.fail(w, http.StatusBadRequest, "La valeur debut_min doit être une année entière.")
+			return
+		}
+	}
+	if value := q.Get("debut_max"); value != "" {
+		var err error
+		debutMax, err = strconv.Atoi(value)
+		if err != nil || debutMax < 0 {
+			a.fail(w, http.StatusBadRequest, "La valeur debut_max doit être une année entière.")
+			return
+		}
+	}
+	if debutMin != 0 && debutMax != 0 && debutMin > debutMax {
+		a.fail(w, http.StatusBadRequest, "La borne minimale ne peut pas dépasser la borne maximale.")
+		return
+	}
 	f := catalog.Filter{
 		Query: q.Get("q"), Category: q.Get("category"), Country: q.Get("country"),
-		DebutMin: atoi(q.Get("debut_min")), DebutMax: atoi(q.Get("debut_max")),
+		DebutMin: debutMin, DebutMax: debutMax,
 		UpcomingOnly: q.Get("upcoming") == "1", Solo: q.Get("solo"), Sort: q.Get("sort"),
 	}
 	a.render(w, 200, "index", map[string]any{

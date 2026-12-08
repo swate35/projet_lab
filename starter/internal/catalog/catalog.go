@@ -140,36 +140,80 @@ type Filter struct {
 }
 
 var accents = strings.NewReplacer(
-	"é", "e", "è", "e", "ê", "e",
-	"à", "a", "â", "a", "ç", "c",
-	"ô", "o", "î", "i", "ï", "i",
-	"û", "u", "ù", "u", "’", "'",
+	"á", "a", "à", "a", "â", "a", "ä", "a",
+	"ç", "c",
+	"é", "e", "è", "e", "ê", "e", "ë", "e",
+	"í", "i", "ì", "i", "î", "i", "ï", "i",
+	"ó", "o", "ò", "o", "ô", "o", "ö", "o",
+	"ú", "u", "ù", "u", "û", "u", "ü", "u",
+	"ñ", "n", "œ", "oe", "’", "'",
 )
 
-func normalize(s string) string { return accents.Replace(strings.ToLower(strings.TrimSpace(s))) }
+func normalize(s string) string {
+	return accents.Replace(strings.ToLower(strings.TrimSpace(s)))
+}
 
 // match indique si une star passe tous les filtres.
-//
-// TODO (projet) : catégorie, années de début, solo/groupe, événements à venir,
-// pays d'un lieu, puis recherche texte (nom, membres, genre, bio, villes…).
-// Astuce : normalize() ignore la casse et les accents.
 func (f Filter) match(s StarView) bool {
 	if f.Category != "" && !strings.EqualFold(f.Category, s.Category) {
 		return false
 	}
-	query := normalize(f.Query)
-	if query == "" {
-		return true
+	if f.DebutMin != 0 && s.DebutYear < f.DebutMin {
+		return false
 	}
-	if strings.Contains(normalize(s.Name), query) {
-		return true
+	if f.DebutMax != 0 && s.DebutYear > f.DebutMax {
+		return false
 	}
-	for _, member := range s.Members {
-		if strings.Contains(normalize(member), query) {
-			return true
+	if f.Solo == "solo" && len(s.Members) != 0 {
+		return false
+	}
+	if f.Solo == "groupe" && len(s.Members) == 0 {
+		return false
+	}
+	if f.UpcomingOnly {
+		upcoming := false
+		for _, event := range s.Events {
+			if event.Status == "upcoming" {
+				upcoming = true
+				break
+			}
+		}
+		if !upcoming {
+			return false
 		}
 	}
-	return false
+	if f.Country != "" {
+		found := false
+		for _, event := range s.Events {
+			if strings.EqualFold(f.Country, event.Venue.CountryCode) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	query := normalize(f.Query)
+	if query != "" {
+		if strings.Contains(normalize(s.Name), query) ||
+			strings.Contains(normalize(s.Genre), query) {
+			return true
+		}
+		for _, member := range s.Members {
+			if strings.Contains(normalize(member), query) {
+				return true
+			}
+		}
+		for _, event := range s.Events {
+			if strings.Contains(normalize(event.Venue.City), query) ||
+				strings.Contains(normalize(event.Venue.Country), query) {
+				return true
+			}
+		}
+		return false
+	}
+	return true
 }
 
 func (snap *Snapshot) Find(f Filter) []StarView {

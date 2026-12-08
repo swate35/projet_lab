@@ -61,3 +61,44 @@ func TestStoreFetchBuildsSnapshotAndFilters(t *testing.T) {
 		t.Errorf("filtre membre/catégorie = %+v, attendu la star 2", got)
 	}
 }
+
+func TestCombinedFiltersAndAccents(t *testing.T) {
+	snap := build(
+		[]hype.Star{
+			{ID: 1, Name: "Délulu Céline", Genre: "Pop", DebutYear: 2020, Members: nil, Category: "influence"},
+			{ID: 2, Name: "Les Étoiles", Genre: "Rock", DebutYear: 2010, Members: []string{"Alice", "Bob"}, Category: "musique"},
+		},
+		[]hype.Event{
+			{ID: 10, StarID: 1, VenueID: 4, Status: "upcoming"},
+			{ID: 11, StarID: 2, VenueID: 5, Status: "past"},
+		},
+		[]hype.Venue{
+			{ID: 4, City: "Montréal", Country: "Canada", CountryCode: "CA"},
+			{ID: 5, City: "Paris", Country: "France", CountryCode: "FR"},
+		},
+		nil,
+	)
+
+	tests := []struct {
+		name   string
+		filter Filter
+		want   int
+	}{
+		{"genre accent insensitive", Filter{Query: "pop"}, 1},
+		{"city accent insensitive", Filter{Query: "montreal"}, 1},
+		{"debut interval", Filter{DebutMin: 2018, DebutMax: 2022}, 1},
+		{"solo", Filter{Solo: "solo"}, 1},
+		{"groupe", Filter{Solo: "groupe"}, 1},
+		{"upcoming", Filter{UpcomingOnly: true}, 1},
+		{"country", Filter{Country: "CA"}, 1},
+		{"combined", Filter{Category: "influence", DebutMin: 2020, Solo: "solo", Country: "CA", UpcomingOnly: true}, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := snap.Find(tt.filter)
+			if len(got) != tt.want {
+				t.Errorf("Find(%+v) a retourné %d stars, attendu %d", tt.filter, len(got), tt.want)
+			}
+		})
+	}
+}

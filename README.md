@@ -30,14 +30,11 @@ curl http://localhost:8080/api/v1
 
 # 4. Lancez votre application (terminal 2)
 cd starter
+$env:HYPE_API_KEY = "flemme-maximale"
 go run .
 #    puis ouvrez http://localhost:3000
-
-# 5. Suivez votre progression
-go test ./...
 ```
-
-Clé d'API par défaut : `flemme-maximale`, à envoyer dans l'en-tête `X-API-Key`.
+Clé d'API : `flemme-maximale` est la clé de l'API locale fournie pour le travail pratique. Elle doit être passée via `HYPE_API_KEY` et n'est jamais ajoutée au code source.
 
 ## Structure du starter
 
@@ -68,7 +65,7 @@ Configuration (facultative) :
 | Variable | Défaut |
 |---|---|
 | `HYPE_API_URL` | `http://localhost:8080/api/v1` |
-| `HYPE_API_KEY` | `flemme-maximale` |
+| `HYPE_API_KEY` | **Requise** |
 | `ADDR` | `:3000` |
 
 ## Les sujets

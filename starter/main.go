@@ -21,7 +21,10 @@ func env(key, def string) string {
 func main() {
 	// La configuration vient de l'environnement : jamais de clé en dur dans le code.
 	apiURL := env("HYPE_API_URL", "http://localhost:8080/api/v1")
-	apiKey := env("HYPE_API_KEY", "flemme-maximale")
+	apiKey := os.Getenv("HYPE_API_KEY")
+	if apiKey == "" {
+		log.Fatal("HYPE_API_KEY doit être défini")
+	}
 	addr := env("ADDR", ":3000")
 
 	client := hype.New(apiURL, apiKey, 5*time.Second)
